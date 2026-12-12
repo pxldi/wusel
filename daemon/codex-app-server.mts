@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { ThreadOptions, TurnOptions, UserInput } from '@openai/codex-sdk'
-import type { AgentInfo, CodexApproval, CodexBackgroundTerminal, CodexChildAction, CodexDecision, TranscriptItem } from '../shared/protocol.ts'
+import type { AgentInfo, CodexApproval, CodexBackgroundTerminal, CodexChildAction, CodexDecision, CodexDefaults, TranscriptItem } from '../shared/protocol.ts'
 import { APP_ID } from '../shared/brand.mts'
 import { openCodexHelperServer, type CodexHelperGate } from './codex-helper-gate.mts'
 import { CodexBackground } from './codex-background.mts'
@@ -192,6 +192,7 @@ type TurnResult = { turn: { id: string; status: string; error?: { message: strin
 
 interface RuntimeHooks {
   role?: Role | null
+  approvalsReviewer?: CodexDefaults['approvalsReviewer']
   gate?: CodexHelperGate
   background?(terminals: CodexBackgroundTerminal[]): void
   subagents?(items: TranscriptItem[], running: number, turns: Record<string, string>): void
@@ -214,6 +215,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
   const role = hooks.role
   const planning = role?.mode === 'plan'
   const approvalPolicy = role?.mode === 'dontAsk' || planning ? 'never' : 'on-request'
+  const approvalsReviewer = approvalPolicy === 'on-request' && !hooks.gate ? hooks.approvalsReviewer ?? 'user' : 'user'
   const approvalPrefix = randomUUID()
   let children: CodexSubagents | undefined
   let background: CodexBackground | undefined
@@ -232,7 +234,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
           const opened = await client.request<ThreadResult>(resumeId ? 'thread/resume' : 'thread/start', {
             ...(resumeId ? { threadId: resumeId, excludeTurns: true } : {}),
             cwd: settings.workingDirectory, model: options.model ?? settings.model,
-            sandbox: planning ? 'read-only' : 'workspace-write', approvalPolicy, approvalsReviewer: 'user', config,
+            sandbox: planning ? 'read-only' : 'workspace-write', approvalPolicy, approvalsReviewer, config,
             developerInstructions: role?.prompt?.text
           })
           await verify?.(opened.thread.id)

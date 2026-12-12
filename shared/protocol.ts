@@ -467,6 +467,7 @@ export interface CodexDefaults {
   model: string | null
   effort: string | null
   compactAt: number | null
+  approvalsReviewer?: 'user' | 'auto_review'
 }
 
 export interface DaemonConfig {

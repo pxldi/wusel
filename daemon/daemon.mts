@@ -147,7 +147,8 @@ const codexDefaultsOf = (c: Config): CodexDefaults => {
   return {
     model: typeof x.model === 'string' && /^[\w[\].-]+$/.test(x.model) ? x.model : null,
     effort: typeof x.effort === 'string' && CODEX_EFFORT_RE.test(x.effort) ? x.effort : null,
-    compactAt: typeof x.compactAt === 'number' && Number.isSafeInteger(x.compactAt) && x.compactAt > 0 ? x.compactAt : null
+    compactAt: typeof x.compactAt === 'number' && Number.isSafeInteger(x.compactAt) && x.compactAt > 0 ? x.compactAt : null,
+    approvalsReviewer: x.approvalsReviewer === 'auto_review' ? 'auto_review' : 'user'
   }
 }
 
@@ -486,8 +487,9 @@ export async function runDaemon(): Promise<void> {
             if (!b.codex || typeof b.codex !== 'object' || Array.isArray(b.codex)) return send(res, 400, { error: 'codex defaults must be an object' })
             const codex = { ...codexDefaultsOf(next), ...b.codex } as CodexDefaults
             const parsed = codexDefaultsOf({ codex })
-            if (parsed.model !== codex.model || parsed.effort !== codex.effort || parsed.compactAt !== codex.compactAt)
-              return send(res, 400, { error: 'invalid Codex model, reasoning effort or compact threshold' })
+            if (parsed.model !== codex.model || parsed.effort !== codex.effort || parsed.compactAt !== codex.compactAt
+              || parsed.approvalsReviewer !== codex.approvalsReviewer)
+              return send(res, 400, { error: 'invalid Codex model, reasoning effort, compact threshold or approval reviewer' })
             next.codex = parsed
           }
           if ('autoCompactWindow' in b) {

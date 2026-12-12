@@ -363,7 +363,7 @@ export class Sessions {
     this.opts = opts
     this.emit = emit
     this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env, session, role, subagents, background) => appServerRuntime(env, opts.mcp, role?.window ?? opts.codex?.compactAt, {
-      role, subagents, background, ...(session.parent ? { gate: { session: session.id, socket: SOCKET, cwd: session.dir } } : {})
+      role, subagents, background, approvalsReviewer: opts.codex?.approvalsReviewer, ...(session.parent ? { gate: { session: session.id, socket: SOCKET, cwd: session.dir } } : {})
     })) }
   }
 

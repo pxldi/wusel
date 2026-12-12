@@ -38,6 +38,7 @@ import { boardTickets, checkTicketBrief, dailyTickets, onWindowFocus, openInApp,
 import { keyringName, listening, migrateFromAgentdash, migrateFromWusel, oldAppRunning, oldSocket, renamePairs } from '../../shared/migrate.mts'
 import { baseDirs, cacheDir, configDir, stateDir } from '../../shared/paths.mts'
 import { APP_NAME } from '../../shared/brand.mts'
+import { codexDesktopLink } from '../../shared/codex-desktop.mts'
 import { appEnv } from '../../shared/env.mts'
 import { loopbackLogin, revoke } from '../../shared/quest-oauth.mts'
 import type { McpConnection } from '../../shared/setup'
@@ -724,6 +725,14 @@ ipcMain.on('open-url', (_e, url: string) => {
   if (!openInApp(url) && /^https:\/\//.test(url)) void shell.openExternal(url)
 })
 ipcMain.handle('open-in-app', (_e, url: string) => openInApp(String(url)))
+ipcMain.handle('open-codex-session', async (_e, id: string) => {
+  const session = await api<Session>('GET', sid(id))
+  const link = codexDesktopLink(session)
+  if (!link) throw new Error('Open in Codex requires a stopped session on the default Codex profile.')
+  await shell.openExternal(link).catch(() => {
+    throw new Error('No desktop app could open the Codex link. You can copy the Codex resume command from the session menu.')
+  })
+})
 ipcMain.on('copy', (_e, text: string) => clipboard.writeText(String(text)))
 setupPages(
   () => win,

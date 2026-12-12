@@ -81,6 +81,7 @@ const api: AgentApi = {
   openUrl: (url) => ipcRenderer.send('open-url', url),
   openInApp: (url) => ipcRenderer.invoke('open-in-app', url),
   openExternal: (url) => ipcRenderer.send('open-external', url),
+  openCodexSession: (id) => ipcRenderer.invoke('open-codex-session', id),
   copy: (text) => ipcRenderer.send('copy', text),
   copyImage: (src) => ipcRenderer.invoke('copy-image', src),
   saveImage: (bytes, mime) => ipcRenderer.invoke('save-image', bytes, mime),

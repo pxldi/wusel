@@ -104,6 +104,8 @@ skills.
 
 **Remote Control** opens an existing LARP session in the Claude mobile or web app. For a stopped,
 top-level Codex session, the session menu copies a local `codex resume` command for its profile.
+**Open in Codex** opens a stopped session from the default profile in the desktop app registered
+for Codex links. The desktop app needs access to the same Codex history on the same computer.
 **Manager** stays on Claude Code because its role requires a strict allowlist of LARP tools. Even
 with no environments and an empty MCP override, Codex App Server exposes built-in tools and can
 inherit configured MCP servers. Codex App Server currently provides neither draft-only voice

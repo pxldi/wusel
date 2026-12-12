@@ -163,6 +163,7 @@ export interface AgentApi {
   openInApp(url: string): Promise<boolean>
   /** The browser, also for Jira/Confluence (only for explicit "Open in …" buttons). */
   openExternal(url: string): void
+  openCodexSession(id: string): Promise<void>
   copy(text: string): void
   copyImage(src: string): Promise<void>
   /** Store a pasted picture as a file; returns its path. */

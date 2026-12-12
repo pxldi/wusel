@@ -93,6 +93,7 @@ import { addTicketContext } from '@/lib/ticketctx'
 import { backgroundOf, base, COLOR, type Group, groupOf, labelOf } from '@/lib/session'
 import { drop as dropTerm, retheme } from '@/lib/terms'
 import { APP_NAME } from '../../../shared/brand.mts'
+import { codexDesktopLink } from '../../../shared/codex-desktop.mts'
 import { ProposalCards, SessionToolEffects, useProposalDraft } from './components/SessionTools'
 import { askBrief, ManagerPin, managerOf, StuckMark } from './components/ManagerPin'
 import { BlockedMark } from './components/Blocked'
@@ -944,6 +945,11 @@ export function App() {
           ) : (
             <ContextMenuItem onSelect={() => actions.resume(s.id)}>
               <Play /> Resume
+            </ContextMenuItem>
+          )}
+          {codexDesktopLink(s) && (
+            <ContextMenuItem onSelect={() => void act('Could not open in Codex', () => window.larp.openCodexSession(s.id))}>
+              <ArrowUpRight /> Open in Codex
             </ContextMenuItem>
           )}
           {s.agent === 'codex' && !s.running && !s.parent && s.kind !== 'helper' && s.agentId && (

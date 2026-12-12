@@ -78,6 +78,39 @@ test('the tier table: defaults, agy missing or its slug gone, an agent the start
   assert.deepEqual(resolveTier('standard', cfg, none), { agent: 'claude', model: 'opus', effort: 'medium', note: null })
 })
 
+test('Codex Auto tiers use model-specific effort and keep the existing helper restrictions', () => {
+  const available = {
+    agy: false,
+    agyModels: [],
+    codex: true,
+    codexModels: [
+      { id: 'gpt-fast', name: 'Fast', efforts: ['minimal', 'medium'], defaultEffort: 'minimal', isDefault: true },
+      { id: 'gpt-deep', name: 'Deep', efforts: ['medium', 'ultra'], defaultEffort: 'medium' }
+    ],
+    codexDefaults: { model: 'gpt-fast', effort: 'medium' }
+  }
+  const config = patchModelChoice(MODEL_CHOICE_DEFAULTS, {
+    tiers: { light: { agent: 'codex' }, heavy: { agent: 'codex', model: 'gpt-deep', effort: 'ultra' } }
+  })
+  assert.deepEqual(resolveTier('light', config, available), { agent: 'codex', model: 'gpt-fast', effort: 'medium', note: null })
+  assert.deepEqual(resolveTier('heavy', config, available), { agent: 'codex', model: 'gpt-deep', effort: 'ultra', note: null })
+  assert.deepEqual(resolveTier('standard', config, available, 'codex'), { agent: 'codex', model: 'gpt-fast', effort: 'medium', note: null })
+  const otherwise = resolveTier('heavy', config, available, null, true)
+  assert.equal(otherwise.agent, 'claude')
+  assert.match(otherwise.note!, /not available for LARP helpers/)
+  assert.equal(resolveTier('heavy', config, { ...available, codexHelpers: true }, null, true).agent, 'codex')
+
+  const unsupported = parseModelChoice({ tiers: { heavy: { agent: 'codex', model: 'gpt-deep', effort: 'minimal' } } })
+  assert.deepEqual(resolveTier('heavy', unsupported, available), {
+    agent: 'codex', model: 'gpt-deep', effort: 'medium', note: 'minimal reasoning is not available on gpt-deep'
+  })
+  const retired = parseModelChoice({ tiers: { heavy: { agent: 'codex', model: 'retired', effort: 'ultra' } } })
+  assert.deepEqual(resolveTier('heavy', retired, available), {
+    agent: 'codex', model: 'gpt-fast', effort: 'medium', note: "retired is not among Codex's models"
+  })
+  assert.throws(() => patchModelChoice(config, { tiers: { heavy: { agent: 'codex', model: 'gpt-deep', effort: 'extreme' } } }), /Codex reasoning effort/)
+})
+
 test('config: broken values fall back, a patch is checked', () => {
   const c = parseModelChoice({ tiers: { heavy: { agent: 'claude', model: 'bad model!', effort: 'extreme' } }, helpers: false })
   assert.deepEqual(c.tiers.heavy, MODEL_CHOICE_DEFAULTS.tiers.heavy)
@@ -88,7 +121,7 @@ test('config: broken values fall back, a patch is checked', () => {
   assert.equal(p.escalate, false)
   assert.deepEqual(p.tiers.standard, c.tiers.standard)
   assert.throws(() => patchModelChoice(c, { tiers: { huge: { agent: 'claude' } } }), /no tier/)
-  assert.throws(() => patchModelChoice(c, { tiers: { light: { agent: 'gpt' } } }), /claude or agy/)
+  assert.throws(() => patchModelChoice(c, { tiers: { light: { agent: 'gpt' } } }), /claude, agy or codex/)
   assert.throws(() => patchModelChoice(c, { helpers: 'yes' }), /true or false/)
   assert.throws(() => patchModelChoice(c, { other: 1 }), /no setting/)
 })

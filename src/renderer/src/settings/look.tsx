@@ -165,7 +165,7 @@ export function Sidebar({ sidebar, onSidebarReset, onRail }: SettingsProps) {
             { v: 'status', label: 'By state' }
           ]}
         />
-        <PrefSwitch k="sidebar.agentMarks" label="Agent logos" text="Claude Code or Antigravity at the end of each row." />
+        <PrefSwitch k="sidebar.agentMarks" label="Agent logos" text="Claude Code, Antigravity or Codex at the end of each row." />
         <PrefSwitch k="sidebar.pr" label="Pull request icons" text="A session's pull request and its state; a click opens it." />
         <PrefSwitch k="sidebar.dimStopped" label="Dim stopped sessions" />
       </Group>

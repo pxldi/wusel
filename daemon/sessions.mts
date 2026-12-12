@@ -13,8 +13,8 @@ import type { IBufferLine } from '@xterm/headless'
 import * as pty from 'node-pty'
 import { type Account, EFFORT, expandHome, MODEL, pickAccount, startDefaults } from '../shared/accounts.mts'
 import { type AgentKind, agentOf, isAgentKind } from '../shared/agent-kind.mts'
-import type { CodexDecision, DaemonEvent, PullRequest, Session, StartRequest, Status, TranscriptItem, WaitsOn } from '../shared/protocol.ts'
-import { AUTO_MODEL, type ModelPick } from '../shared/model-choice.mts'
+import type { CodexDecision, CodexDefaults, DaemonEvent, PullRequest, Session, StartRequest, Status, TranscriptItem, WaitsOn } from '../shared/protocol.ts'
+import { AUTO_MODEL, CODEX_EFFORT_RE, type ModelPick } from '../shared/model-choice.mts'
 import { notesLine } from '../shared/clarify.mts'
 import { canDeliver, finished, helperNote, REPORT_READ } from '../shared/subsessions.mts'
 import { mayTitle, type NameFrom, nameFrom, wantsTitle } from '../shared/auto-title.mts'
@@ -82,6 +82,7 @@ export interface Options extends ClaudeOptions, AgyOptions {
   effort: string
   /** The `agy models` slug new Antigravity sessions start with; null: agy's own choice. */
   agyModel?: string | null
+  codex?: CodexDefaults
   /** The accounts in config.json, read at every start so an edit needs no restart. */
   accounts: () => Promise<Account[]>
   /** Branch and pull request lookups (tests pass fakes; the default asks git and gh). */
@@ -358,7 +359,7 @@ export class Sessions {
   constructor(opts: Options, emit: (e: DaemonEvent) => void) {
     this.opts = opts
     this.emit = emit
-    this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env) => appServerRuntime(env, opts.mcp)) }
+    this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env) => appServerRuntime(env, opts.mcp, opts.codex?.compactAt)) }
   }
 
   /** The CLI a session runs with. */
@@ -1013,10 +1014,11 @@ export class Sessions {
     this.opts.autoCompactWindow = tokens
   }
 
-  setDefaults(model: string, effort: string, agyModel: string | null = null): void {
+  setDefaults(model: string, effort: string, agyModel: string | null = null, codex?: CodexDefaults): void {
     this.opts.model = model
     this.opts.effort = effort
     this.opts.agyModel = agyModel
+    if (codex) this.opts.codex = codex
   }
 
   /** Stop and resume: new settings apply, the conversation goes on. */
@@ -1049,6 +1051,12 @@ export class Sessions {
         this.signal(s, { pending: !!approval })
         this.changed(s)
         if (!approval) this.flushOutbox(s)
+      },
+      live: (info) => {
+        if (JSON.stringify(info) !== JSON.stringify(s.live)) {
+          s.live = info
+          this.changed(s)
+        }
       }
     }) : terminal!
     // A little scrollback, so an exit keeps the lines above the last screen (see exitLines).
@@ -1325,11 +1333,11 @@ export class Sessions {
     const fromPrompt = req.prompt && !req.prompt.startsWith('/') ? title(req.prompt) : null
     const name = req.name ?? req.key ?? fromPrompt ?? dir.split('/').pop()!
     // A start that names no model gets its account's default, else config.json's (startDefaults).
-    const fallback = agent === 'claude' ? startDefaults({ model: this.opts.model, effort: this.opts.effort, accounts }, account?.id) : null
+    const fallback = agent === 'claude' ? startDefaults({ model: this.opts.model, effort: this.opts.effort, accounts }, account?.id) : agent === 'codex' ? this.opts.codex ?? null : null
     const fromPick = pick && pick.agent === agent ? pick : null
     const asked = fromPick?.model ?? req.model ?? ''
     const model = MODEL.test(asked) ? asked : (fallback?.model ?? (agent === 'agy' ? (this.opts.agyModel ?? null) : null))
-    const acceptedEffort = agent === 'codex' ? /^(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/ : EFFORT
+    const acceptedEffort = agent === 'codex' ? CODEX_EFFORT_RE : EFFORT
     const effort = fromPick ? (fromPick.effort ?? fallback?.effort ?? null) : acceptedEffort.test(req.effort ?? '') ? req.effort! : (fallback?.effort ?? null)
     const base = typeof req.base === 'string' && /^[\w./-]+$/.test(req.base) ? req.base : null
     const s: Session = {
@@ -1898,9 +1906,13 @@ export class Sessions {
     return this.live.get(s.id)?.pty.approve?.(id, decision) ?? false
   }
 
-  setCodexModel(s: Session, model: string, name: string, effort: string | null): void {
-    s.live = { model, modelName: name, effort, context: 0, window: 0 }
+  setCodexModel(s: Session, model: string | null, name: string, effort: string | null): void {
+    s.live = { model: model ?? '', modelName: name, effort, context: s.live?.context ?? 0, window: s.live?.window ?? 0 }
     this.changed(s)
+  }
+
+  compactCodex(s: Session): boolean {
+    return this.live.get(s.id)?.pty.compact?.() ?? false
   }
 
   interrupt(s: Session): boolean {

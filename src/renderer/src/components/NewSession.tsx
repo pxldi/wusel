@@ -78,6 +78,7 @@ export function NewSession({
   const [agyModel, setAgyModel] = useState<string | null>(null)
   const [codexModel, setCodexModel] = useState<string | null>(null)
   const [codexEffort, setCodexEffort] = useState<string | null>(null)
+  const [codexByHand, setCodexByHand] = useState(false)
   const [model, setModel] = useState('opus')
   const [effort, setEffort] = useState('medium')
   /** The daemon config: the defaults Settings edits, per account and for Antigravity. */
@@ -132,6 +133,7 @@ export function NewSession({
     setAgent(last.agent ?? 'claude')
     setCodexModel(last.codexModel ?? null)
     setCodexEffort(last.codexEffort ?? null)
+    setCodexByHand(false)
     setModelByHand(false)
     setAgyByHand(false)
     setPlaceByHand(false)
@@ -214,6 +216,14 @@ export function NewSession({
     if (!open || !cfg || agyByHand) return
     setAgyModel(agyModelFrom(readLast(), cfg.agyModel))
   }, [open, cfg, agyByHand])
+  useEffect(() => {
+    if (!open || !cfg?.codex || codexByHand) return
+    const last = readLast()
+    const base = cfg.codex
+    const same = last.codexBase?.model === base.model && last.codexBase?.effort === base.effort
+    setCodexModel(same ? last.codexModel ?? base.model : base.model)
+    setCodexEffort(same ? last.codexEffort ?? base.effort : base.effort)
+  }, [open, cfg?.codex, codexByHand])
   const shownName = name ?? autoName(prompt, key)
   const form = (nf: string): Form => ({
     dir,
@@ -239,7 +249,7 @@ export function NewSession({
     if (s) {
       rememberPlace(place)
       try {
-        localStorage.setItem(LAST_KEY, JSON.stringify(lastOf(f, defaults ?? { model: f.model, effort: f.effort }, cfg?.agyModel ?? null)))
+        localStorage.setItem(LAST_KEY, JSON.stringify(lastOf(f, defaults ?? { model: f.model, effort: f.effort }, cfg?.agyModel ?? null, cfg?.codex)))
       } catch {
         /* storage off */
       }
@@ -544,7 +554,7 @@ export function NewSession({
                     models={agents.find((a) => a.kind === 'codex')?.models ?? []}
                     model={codexModel}
                     effort={codexEffort}
-                    onPick={(next, level) => { setCodexModel(next); setCodexEffort(level) }}
+                    onPick={(next, level) => { setCodexModel(next); setCodexEffort(level); setCodexByHand(true) }}
                     onClosed={refocus}
                   />
                 )}

@@ -1,7 +1,12 @@
 // Between the setup steps in the window and main: the checks that run on this machine.
 
+export interface CodexAccountStatus {
+  found: boolean
+  loggedIn: boolean | null
+}
+
 export interface AgentCheck {
-  kind: 'claude' | 'agy'
+  kind: 'claude' | 'agy' | 'codex'
   name: string
   /** The executable the daemon runs (config.json `claude` / `agy`, else ~/.local/bin/…). */
   path: string

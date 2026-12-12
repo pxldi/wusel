@@ -69,12 +69,12 @@ export const FEATURES: Record<AgentKind, Features> = {
   codex: {
     accounts: false,
     modelMenu: true,
-    compact: false,
-    autoCompact: false,
+    compact: true,
+    autoCompact: true,
     remoteControl: false,
-    slashCommands: false,
+    slashCommands: true,
     subagentCards: false,
-    usageMeter: false,
+    usageMeter: true,
     turnStats: true,
     runInBackground: false
   }

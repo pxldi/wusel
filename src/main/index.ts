@@ -1,3 +1,4 @@
+import type { CodexAccountStatus } from '../../shared/setup.ts'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
@@ -390,6 +391,7 @@ ipcMain.handle('say', (_e, id: string, text: string, images?: string[]) =>
 ipcMain.handle('interrupt', (_e, id: string) => api('POST', `/sessions/${encodeURIComponent(id)}/interrupt`))
 ipcMain.handle('codex-approval', (_e, id: string, approval: string, decision: unknown) =>
   api('POST', `/sessions/${encodeURIComponent(id)}/codex-approval`, { id: approval, decision }))
+ipcMain.handle('codex-compact', (_e, id: string) => api('POST', `/sessions/${encodeURIComponent(id)}/codex-compact`))
 ipcMain.handle('codex-model', (_e, id: string, model: string, effort: string | null) =>
   api('PATCH', `/sessions/${encodeURIComponent(id)}/codex-model`, { model, effort }))
 ipcMain.handle('review-blocks', (_e, id: string) => api('POST', `/sessions/${encodeURIComponent(id)}/review-blocks`, {}))
@@ -638,7 +640,8 @@ const usage = new UsagePoller(
     fetch: (url, init) => fetch(url, init),
     home: homedir(),
     // An older daemon has no such route: then no Antigravity meter.
-    agy: () => api<AccountUsage | null>('GET', '/agents/agy/usage')
+    agy: () => api<AccountUsage | null>('GET', '/agents/agy/usage'),
+    codex: () => api<AccountUsage | null>('GET', '/agents/codex/usage')
   },
   (u) => {
     send('usage', u)
@@ -674,7 +677,10 @@ const mcpApi = <T,>(method: string, body?: unknown): Promise<T> =>
     throw new Error(e.message === 'not found' ? OLD_DAEMON : e.message)
   })
 // The app shows the rows at once and polls for agy's login, which takes seconds to ask.
-ipcMain.handle('setup:agents', (_e, fresh: boolean) => checkAgents(setupEnv(), !!fresh, false))
+ipcMain.handle('setup:agents', (_e, fresh: boolean) => checkAgents({
+  ...setupEnv(),
+  codex: (recheck) => api<CodexAccountStatus>('GET', `/agents/codex/account${recheck ? '?fresh=1' : ''}`)
+}, !!fresh, false))
 ipcMain.handle('setup:claude-dirs', () => claudeDirs(setupEnv()))
 ipcMain.handle('setup:roots', () => setupRoots(setupEnv()))
 ipcMain.handle('setup:set-roots', (_e, list: string[]) => setRoots(setupEnv(), Array.isArray(list) ? list.map(String) : []))
@@ -741,7 +747,13 @@ ipcMain.handle('save-image', async (_e, bytes: Uint8Array, mime: string) => {
   await writeFile(path, Buffer.from(bytes))
   return path
 })
-ipcMain.handle('commands', (_e, dir: string, agent?: string) => (agent === 'agy' ? listAgyCommands(String(dir)) : listCommands(String(dir))))
+ipcMain.handle('commands', async (_e, dir: string, agent?: string) => {
+  if (agent === 'codex') {
+    const skills = await api<Awaited<ReturnType<typeof listCommands>>>('GET', `/agents/codex/skills?dir=${encodeURIComponent(dir)}`).catch(() => [])
+    return [{ name: 'compact', description: 'Summarise the conversation to free context', source: 'built-in' }, ...skills]
+  }
+  return agent === 'agy' ? listAgyCommands(String(dir)) : listCommands(String(dir))
+})
 ipcMain.handle('pick-dir', async () => {
   if (!win) return null
   const r = await dialog.showOpenDialog(win, {

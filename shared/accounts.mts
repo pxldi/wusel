@@ -127,9 +127,9 @@ export interface UsageWindow {
   forecast?: Forecast
 }
 
-/** One account's meter in the sidebar; `agy` is Antigravity's own login, from `agy usage`. */
+/** One account's meter in the sidebar. Antigravity and Codex each expose their current login. */
 export interface AccountUsage {
-  account: { id: string; name: string; provider: Provider | 'agy' }
+  account: { id: string; name: string; provider: Provider | 'agy' | 'codex' }
   windows: UsageWindow[]
   /** Why there are no current numbers ("Not signed in", "Sign-in expired"); null when all is well. */
   problem: string | null

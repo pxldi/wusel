@@ -191,7 +191,7 @@ export class ModelChoice {
         by = 'classifier'
       } else reason = 'the classifier gave no answer, so the standard tier'
     }
-    const c = resolveTier(tier, cfg, avail, forced)
+    const c = resolveTier(tier, cfg, avail, forced, !!req.parent || !!parent)
     const pick: ModelPick = {
       tier,
       label,
@@ -278,7 +278,7 @@ export class ModelChoice {
   async target(s: Session, kind: Escalation['kind'], why: string): Promise<Escalation | null> {
     const to = s.pick ? nextTier(s.pick.tier) : null
     if (!s.pick || !to) return null
-    const c = resolveTier(to, await this.h.config(), await this.h.available().catch(() => ({ agy: false, agyModels: [] })))
+    const c = resolveTier(to, await this.h.config(), await this.h.available().catch(() => ({ agy: false, agyModels: [] })), null, !!s.parent)
     return {
       state: 'proposed',
       kind,
@@ -398,6 +398,8 @@ export class ModelChoice {
       const was = { model: s.live?.model || s.pick?.model || null, effort: s.live?.effort ?? s.pick?.effort ?? null }
       s.escalation = { ...e, state: 'done', by, was, queued: false }
       if (agentOf(s) === 'claude') s.escalation.queued = this.later(s, () => void this.restartOn(s))
+      // Codex reads this preference for its next turn on the same thread.
+      else if (agentOf(s) === 'codex') this.h.sessions.setCodexModel(s, e.model, modelName(e.model, 'codex'), e.effort)
       // agy takes /model in a running TUI, also mid-turn (from its next turn on); it has no /effort.
       else if (e.model) this.type(s, [`/model ${e.model}`])
     } else {
@@ -476,6 +478,7 @@ export class ModelChoice {
       s.escalation = { ...e, state: 'undone', queued: false }
       // Claude Code: back through a restart (pickModel reads the pick again once the escalation is undone).
       if (agentOf(s) === 'claude') this.later(s, () => void this.restartOn(s))
+      else if (agentOf(s) === 'codex') this.h.sessions.setCodexModel(s, was.model, modelName(was.model, 'codex'), was.effort)
       else if (was.model) this.type(s, [`/model ${was.model}`])
     } else {
       const fresh = e.fresh ? this.h.sessions.find(e.fresh) : undefined

@@ -5,7 +5,7 @@ import { constants } from 'node:fs'
 import { access, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
-import type { AgentCheck, ClaudeDir, NoFolder, RootsInfo } from '../../shared/setup.ts'
+import type { AgentCheck, ClaudeDir, CodexAccountStatus, NoFolder, RootsInfo } from '../../shared/setup.ts'
 import { DEFAULT_ROOTS, noFolder, projectRoots, recentRepos } from './repos.mts'
 import { APP_ID } from '../../shared/brand.mts'
 import { baseDirs, defaultClaude, expandHome } from '../../shared/paths.mts'
@@ -16,6 +16,8 @@ export interface Env {
   config: string
   /** Runs a program; resolves with its exit code and output (the agy login check). */
   run?: (bin: string, args: string[]) => Promise<{ code: number; out: string }>
+  /** The daemon checks the bundled Codex executable and its active login. */
+  codex?: (fresh: boolean) => Promise<CodexAccountStatus>
 }
 
 export const env = (): Env => ({ home: homedir(), config: baseDirs().config })
@@ -92,6 +94,7 @@ export async function checkAgents(e: Env, fresh = false, wait = true): Promise<A
   const cfg = await readConfig(e)
   const claude = typeof cfg.claude === 'string' && cfg.claude ? expand(cfg.claude, e.home) : defaultClaude(e.home)
   const agy = typeof cfg.agy === 'string' && cfg.agy ? expand(cfg.agy, e.home) : join(e.home, '.local/bin/agy')
+  const codex = e.codex?.(fresh).catch(() => ({ found: true, loggedIn: null }))
   const [hasClaude, hasAgy] = await Promise.all([executable(claude), executable(agy)])
   let agyIn: boolean | null = null
   let checking = false
@@ -123,6 +126,7 @@ export async function checkAgents(e: Env, fresh = false, wait = true): Promise<A
       if (Date.now() - known.at >= 60_000 && !agyAsking) behind()
     }
   }
+  const codexStatus = await codex
   return [
     {
       kind: 'claude',
@@ -142,7 +146,15 @@ export async function checkAgents(e: Env, fresh = false, wait = true): Promise<A
       ...(checking ? { checking } : {}),
       login: 'agy',
       install: null
-    }
+    },
+    ...(codexStatus ? [{
+      kind: 'codex' as const,
+      name: 'Codex',
+      path: 'Bundled App Server',
+      ...codexStatus,
+      login: 'codex login',
+      install: null
+    }] : [])
   ]
 }
 

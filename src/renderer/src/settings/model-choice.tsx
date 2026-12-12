@@ -6,14 +6,19 @@ import { type LabelStat, type ModelStats, type Tier, type TierChoice, MODEL_CHOI
 import type { AskConfig } from '../../../../shared/clarify.mts'
 import { usd } from '../../../../shared/costs.mts'
 import { ModelMenu, Seg } from '@/components/ComposerMenus'
-import { AgyModelMenu } from '@/components/AgentBits'
+import type { AgentKind } from '../../../../shared/agent-kind.mts'
+import { AgyModelMenu, CodexModelMenu } from '@/components/AgentBits'
 import { Group, Item, Switch } from './ui'
 
 type Change = (c: Partial<DaemonConfig> | { modelChoice: unknown }) => void
 
-export function ModelChoiceSettings({ cfg, change, agy }: { cfg: DaemonConfig | null; change: Change; agy: AgentInfo | undefined }) {
+export function ModelChoiceSettings({ cfg, change, agy, codex }: {
+  cfg: DaemonConfig | null; change: Change; agy?: AgentInfo; codex?: AgentInfo
+}) {
   const mc = cfg?.modelChoice ?? MODEL_CHOICE_DEFAULTS
-  const agyOk = !!agy?.installed && agy.models.length > 0
+  const agents: { v: AgentKind; label: string }[] = [{ v: 'claude', label: 'Claude' }]
+  if (agy?.installed || TIERS.some((tier) => mc.tiers[tier].agent === 'agy')) agents.push({ v: 'agy', label: 'Antigravity' })
+  if (codex?.installed || TIERS.some((tier) => mc.tiers[tier].agent === 'codex')) agents.push({ v: 'codex', label: 'Codex' })
   const set = (tier: Tier, c: TierChoice): void => change({ modelChoice: { tiers: { [tier]: c } } })
   return (
     <>
@@ -26,21 +31,20 @@ export function ModelChoiceSettings({ cfg, change, agy }: { cfg: DaemonConfig | 
           return (
             <Item key={t} label={TIER_NAMES[t]} text={TIER_TEXT[t]}>
               <div data-tier={t} className="flex items-center gap-1.5">
-                {agyOk && (
-                  <div className="w-[150px]">
+                {agents.length > 1 && (
+                  <div className="min-w-[155px]">
                     <Seg
-                      options={[
-                        { v: 'claude', label: 'Claude' },
-                        { v: 'agy', label: 'Antigravity' }
-                      ]}
+                      options={agents}
                       value={c.agent}
-                      onChange={(a) => set(t, a === 'agy' ? { agent: 'agy', model: null, effort: null } : MODEL_CHOICE_DEFAULTS.tiers[t])}
+                      onChange={(agent) => set(t, agent === 'claude' ? MODEL_CHOICE_DEFAULTS.tiers[t] : { agent, model: null, effort: null })}
                     />
                   </div>
                 )}
                 <div className="w-[170px]">
-                  {c.agent === 'agy' && agy ? (
-                    <AgyModelMenu models={agy.models} model={c.model} onModel={(model) => set(t, { agent: 'agy', model, effort: null })} />
+                  {c.agent === 'agy' ? (
+                    <AgyModelMenu models={agy?.models ?? []} model={c.model} onModel={(model) => set(t, { agent: 'agy', model, effort: null })} />
+                  ) : c.agent === 'codex' ? (
+                    <CodexModelMenu models={codex?.models ?? []} model={c.model} effort={c.effort} onPick={(model, effort) => set(t, { agent: 'codex', model, effort })} />
                   ) : (
                     <ModelMenu model={c.model} effort={c.effort} onModel={(model) => set(t, { ...c, agent: 'claude', model })} onEffort={(effort) => set(t, { ...c, agent: 'claude', effort })} bordered />
                   )}

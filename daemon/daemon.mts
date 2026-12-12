@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
-import type { ClientFrame, DaemonConfig, DaemonEvent, HeldStart, Session, StartRequest, UndoStep } from '../shared/protocol.ts'
+import type { ClientFrame, CodexDefaults, DaemonConfig, DaemonEvent, HeldStart, Session, StartRequest, UndoStep } from '../shared/protocol.ts'
 import { isHeld } from '../shared/clarify.mts'
 import { Sessions, STATE } from './sessions.mts'
 import { SOCKET } from './state.mts'
@@ -13,6 +13,8 @@ import { parseAccounts, pickAccount } from '../shared/accounts.mts'
 import { listening, migrateFromAgentdash, migrateFromWusel, oldAppRunning, oldSocket, renamePairs } from '../shared/migrate.mts'
 import { baseDirs, configDir, defaultClaude, expandHome, isPipe } from '../shared/paths.mts'
 import { agentInfo, agyUsage, codexModels } from './agent-info.mts'
+import { fetchCodexSkills } from './codex-app-server.mts'
+import { codexAccountStatus, codexUsage } from './codex-account.mts'
 import { search } from './search.mts'
 import { follow } from './transcript.mts'
 import { QuestMcp } from './quest-mcp.mts'
@@ -29,7 +31,7 @@ import { parseManagerConfig, patchManagerConfig } from '../shared/manager.mts'
 import { checkFiles, TicketRelay } from './tickets.mts'
 import { isTicketTool, isTicketWrite } from '../shared/tickets.mts'
 import { ReviewQueue, reviewSettingsOf } from './review-queue.mts'
-import { type Available, parseModelChoice, patchModelChoice } from '../shared/model-choice.mts'
+import { CODEX_EFFORT_RE, type Available, parseModelChoice, patchModelChoice } from '../shared/model-choice.mts'
 import { ModelChoice } from './model-choice.mts'
 import { sessionConfigDir, startDir } from './sessions.mts'
 import { signedInDir } from './auto-title.mts'
@@ -85,6 +87,7 @@ interface Config {
   /** The review queue's settings (shared/review-queue.mts ReviewSettings). */
   review?: unknown
   /** Auto model choice (shared/model-choice.mts ModelChoiceConfig): tier table, Auto for helpers, escalation cards. */
+  codex?: Partial<CodexDefaults>
   modelChoice?: unknown
 }
 
@@ -119,6 +122,15 @@ async function accounts(): Promise<ReturnType<typeof parseAccounts>> {
 }
 
 const agyModelOf = (c: Config): string | null => (typeof c.agyModel === 'string' && /^[\w[\].-]+$/.test(c.agyModel) ? c.agyModel : null)
+const codexDefaultsOf = (c: Config): CodexDefaults => {
+  const x = c.codex ?? {}
+  return {
+    model: typeof x.model === 'string' && /^[\w[\].-]+$/.test(x.model) ? x.model : null,
+    effort: typeof x.effort === 'string' && CODEX_EFFORT_RE.test(x.effort) ? x.effort : null,
+    compactAt: typeof x.compactAt === 'number' && Number.isSafeInteger(x.compactAt) && x.compactAt > 0 ? x.compactAt : null
+  }
+}
+
 
 /** GET and PATCH /config answer with this (shared/protocol.ts DaemonConfig). */
 const configView = async (c: Config): Promise<DaemonConfig> => ({
@@ -126,6 +138,7 @@ const configView = async (c: Config): Promise<DaemonConfig> => ({
   model: c.model ?? 'opus',
   effort: c.effort ?? 'medium',
   agyModel: agyModelOf(c),
+  codex: codexDefaultsOf(c),
   accounts: await accounts(),
   ...parseHelperConfig(c as Record<string, unknown>),
   autoTitles: c.autoTitles !== false,
@@ -207,6 +220,7 @@ export async function runDaemon(): Promise<void> {
       model: cfg.model ?? 'opus',
       effort: cfg.effort ?? 'medium',
       agyModel: agyModelOf(cfg),
+      codex: codexDefaultsOf(cfg),
       accounts,
       agy: cfg.agy,
       agyArgs: Array.isArray(cfg.agyArgs) ? cfg.agyArgs.map(String) : [],
@@ -265,13 +279,16 @@ export async function runDaemon(): Promise<void> {
       return t ? { usd: t.usd, tokens: t.tokens } : { usd: 0, tokens: 0 }
     }
   })
-  // What the machine has for the tier table: agy's models come from `agy models` (slow the first time), so a pick
-  // waits at most two seconds for them and otherwise only knows whether agy is there.
+  // The catalogs can take a moment to load. Reuse them when answering Auto without blocking on a probe.
   const available = async (): Promise<Available> => {
     const installed = existsSync(agyPath({ agy: cfg.agy }))
-    if (!installed) return { agy: false, agyModels: [] }
-    const list = await Promise.race([agentInfo(cfg.agy, false), new Promise<null>((ok) => setTimeout(() => ok(null), 2000).unref())])
-    return { agy: true, agyModels: list?.find((a) => a.kind === 'agy')?.models.map((m) => m.id) ?? [] }
+    const [agy, codex, current] = await Promise.all([
+      installed ? Promise.race([agentInfo(cfg.agy, false), new Promise<null>((ok) => setTimeout(() => ok(null), 2000).unref())]) : null,
+      Promise.race([codexModels(), new Promise<Awaited<ReturnType<typeof codexModels>>>((ok) => setTimeout(() => ok([]), 2000).unref())]),
+      config()
+    ])
+    return { agy: installed, agyModels: agy?.find((a) => a.kind === 'agy')?.models.map((m) => m.id) ?? [],
+      codex: true, codexModels: codex, codexDefaults: codexDefaultsOf(current) }
   }
   models = new ModelChoice({
     sessions,
@@ -436,6 +453,14 @@ export async function runDaemon(): Promise<void> {
               return send(res, 400, { error: 'agyModel: a slug from `agy models`, or null' })
             next.agyModel = b.agyModel
           }
+          if ('codex' in b) {
+            if (!b.codex || typeof b.codex !== 'object' || Array.isArray(b.codex)) return send(res, 400, { error: 'codex defaults must be an object' })
+            const codex = { ...codexDefaultsOf(next), ...b.codex } as CodexDefaults
+            const parsed = codexDefaultsOf({ codex })
+            if (parsed.model !== codex.model || parsed.effort !== codex.effort || parsed.compactAt !== codex.compactAt)
+              return send(res, 400, { error: 'invalid Codex model, reasoning effort or compact threshold' })
+            next.codex = parsed
+          }
           if ('autoCompactWindow' in b) {
             const v = b.autoCompactWindow
             if (v !== null && (typeof v !== 'number' || v < 100_000)) return send(res, 400, { error: 'autoCompactWindow: tokens >= 100000, or null' })
@@ -492,7 +517,7 @@ export async function runDaemon(): Promise<void> {
           await mkdir(dirname(CONFIG), { recursive: true })
           await writeFile(CONFIG, JSON.stringify(next, null, 2))
           sessions.setCompactWindow(compactOf(next))
-          sessions.setDefaults(next.model ?? 'opus', next.effort ?? 'medium', agyModelOf(next))
+          sessions.setDefaults(next.model ?? 'opus', next.effort ?? 'medium', agyModelOf(next), codexDefaultsOf(next))
           if (managerNext) await manager.apply(managerNext).catch((e: Error) => console.error(`larp: manager: ${e.message}`))
           return send(res, 200, await configView(next))
         }
@@ -537,6 +562,13 @@ export async function runDaemon(): Promise<void> {
       if (parts[0] === 'usage' && req.method === 'GET') return send(res, 200, usage.get())
       if (parts[0] === 'search' && req.method === 'GET')
         return send(res, 200, await search(sessions.list(), url.searchParams.get('q') ?? '', (s) => sessions.cli(s)))
+      if (parts[0] === 'agents' && parts[1] === 'codex' && parts[2] === 'usage' && req.method === 'GET') return send(res, 200, await codexUsage())
+      if (parts[0] === 'agents' && parts[1] === 'codex' && parts[2] === 'account' && req.method === 'GET')
+        return send(res, 200, await codexAccountStatus(url.searchParams.get('fresh') === '1'))
+      if (parts[0] === 'agents' && parts[1] === 'codex' && parts[2] === 'skills' && req.method === 'GET') {
+        const dir = url.searchParams.get('dir')
+        return send(res, 200, dir && isAbsolute(dir) ? await fetchCodexSkills(dir).catch(() => []) : [])
+      }
       if (parts[0] === 'agents' && parts[1] === 'agy' && parts[2] === 'usage' && req.method === 'GET') return send(res, 200, await agyUsage(cfg.agy))
       if (parts[0] === 'agents' && req.method === 'GET') return send(res, 200, await agentInfo(cfg.agy))
       if (parts[0] === 'quest-mcp') {
@@ -770,6 +802,9 @@ export async function runDaemon(): Promise<void> {
           return send(res, 400, { error: 'model or reasoning effort is unavailable' })
         sessions.setCodexModel(s, model.id, model.name, typeof b.effort === 'string' ? b.effort : model.defaultEffort ?? null)
         return send(res, 200, s)
+      }
+      if (parts[2] === 'codex-compact' && req.method === 'POST') {
+        return sessions.compactCodex(s) ? send(res, 200, {}) : send(res, 409, { error: 'the Codex session has no idle conversation to compact' })
       }
       if (parts[2] === 'interrupt' && req.method === 'POST') {
         return sessions.interrupt(s) ? send(res, 200, {}) : send(res, 409, { error: 'no interruptible session is running' })

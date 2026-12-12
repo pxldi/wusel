@@ -11,7 +11,7 @@ import type { Approval, HelperMode, SharedGates } from '../../../../shared/helpe
 import type { TrackerInfo, TrackerList } from '../../../../shared/board'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { COMPACT, ModelMenu, Seg } from '@/components/ComposerMenus'
-import { AgyModelMenu, useAgentList } from '@/components/AgentBits'
+import { AgyModelMenu, CodexModelMenu, useAgentList } from '@/components/AgentBits'
 import { reloadAccounts } from '@/lib/accounts'
 import { cn } from '@/lib/utils'
 import { Reveal } from '@/components/Reveal'
@@ -258,6 +258,7 @@ function Agents() {
   const checks = useAgentChecks()
   const daemonAgents = useAgentList()
   const agy = daemonAgents?.find((a) => a.kind === 'agy')
+  const codex = daemonAgents?.find((a) => a.kind === 'codex')
   // The setup check finds agy in a moment; the daemon's list waits for `agy models`, which takes seconds. Once
   // the daemon has answered, its list decides: one that cannot run agy gets no menu for it.
   const agyFound = daemonAgents ? !!agy?.installed : !!checks[0]?.find((a) => a.kind === 'agy')?.found
@@ -329,7 +330,21 @@ function Agents() {
           <Switch label="Voice dictation" on={cfg?.voice === true} disabled={!cfg} onChange={(voice) => change({ voice })} />
         </Item>
       </Group>
-      <ModelChoiceSettings cfg={cfg} change={change} agy={agy} />
+      {codex?.installed && (
+        <Group title="New Codex sessions">
+          <Item label="Model and effort" text="Defaults for new sessions. A session can choose its own from the composer.">
+            {cfg ? <CodexModelMenu models={codex.models} model={cfg.codex?.model ?? null} effort={cfg.codex?.effort ?? null}
+              onPick={(model, effort) => change({ codex: { model, effort, compactAt: cfg.codex?.compactAt ?? null } })} /> : <MenuBone />}
+          </Item>
+          <Item label="Auto-compact at" text="Context threshold for new and reconnected sessions. Auto uses the Codex default.">
+            <div className="w-[228px]">
+              <Seg options={COMPACT} value={cfg ? cfg.codex?.compactAt ?? null : undefined}
+                onChange={(compactAt) => change({ codex: { model: cfg?.codex?.model ?? null, effort: cfg?.codex?.effort ?? null, compactAt } })} />
+            </div>
+          </Item>
+        </Group>
+      )}
+      <ModelChoiceSettings cfg={cfg} change={change} agy={agy} codex={codex} />
       <SessionToolSettings cfg={cfg} change={change} />
       <HelperSettings cfg={cfg} change={change} />
       {agyFound && (

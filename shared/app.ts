@@ -96,6 +96,7 @@ export interface AgentApi {
   interrupt(id: string): Promise<void>
   approveCodex(id: string, approval: string, decision: CodexDecision): Promise<void>
   setCodexModel(id: string, model: string, effort: string | null): Promise<Session>
+  compactCodex(id: string): Promise<void>
   /** Open Claude Code's /permissions on its "Recently blocked" tab; false when it could not (a prompt or a turn is up). */
   reviewBlocks(id: string): Promise<{ open: boolean; empty: boolean }>
   /**
@@ -150,7 +151,7 @@ export interface AgentApi {
   onTranscript(cb: (id: string, items: TranscriptItem[]) => void): () => void
   /** Prompts and answers in all sessions that contain `q`. */
   search(q: string): Promise<SearchHit[]>
-  commands(dir: string, agent?: 'claude' | 'agy'): Promise<{ name: string; description: string; source: 'skill' | 'command' | 'built-in' }[]>
+  commands(dir: string, agent?: 'claude' | 'agy' | 'codex'): Promise<{ name: string; description: string; source: 'skill' | 'command' | 'built-in' }[]>
   /** Ticket titles of all boards by key, and each key prefix's ticket URL (with `{key}`). */
   tickets(): Promise<{ links: Record<string, string>; tickets: Record<string, { summary: string; status: string }> }>
   onTickets(cb: () => void): () => void

@@ -33,7 +33,7 @@ async function lastReply(s: Session, raw = 0): Promise<Session['last']> {
 }
 
 type Notify = Parameters<Extract<Launch, { open: unknown }>['open']>[1]
-type Message = { text: string; images: string[]; queued?: boolean }
+type Message = { text: string; images: string[]; queued?: boolean; compact?: boolean }
 type CreateRuntime = (env: Record<string, string>) => CodexRuntime | Promise<CodexRuntime>
 type PendingApproval = Extract<CodexEvent, { type: 'approval' }>
 
@@ -109,8 +109,10 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
       }
     }
     if (message.queued) record({ k: 'queue', id: `${id}:dequeue`, at: now(), op: 'dequeue' })
-    record({ k: 'user', id, at: now(), text: message.text, images: message.images.map((p) => pathToFileURL(p).href) })
-    show(`› ${message.text}`)
+    if (!message.compact) {
+      record({ k: 'user', id, at: now(), text: message.text, images: message.images.map((p) => pathToFileURL(p).href) })
+      show(`› ${message.text}`)
+    }
     const content: UserInput[] = [
       ...(message.text ? [{ type: 'text' as const, text: message.text }] : []),
       ...message.images.map((path) => ({ type: 'local_image' as const, path }))
@@ -121,13 +123,29 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
         if (signal.aborted) return
         thread = resumeId ? runtime.resumeThread(resumeId, options) : runtime.startThread(options)
       }
-      const { events } = await thread.runStreamed(content, {
-        signal, model: s.live?.model || undefined, effort: s.live?.effort || undefined
-      })
+      const turnOptions = { signal, model: s.live?.model || undefined, effort: s.live?.effort || undefined }
+      if (message.compact && !thread.compact) throw new Error('This Codex runtime cannot compact the conversation')
+      const { events } = message.compact ? await thread.compact!(turnOptions) : await thread.runStreamed(content, turnOptions)
       let complete = false
+      let compacted = false
       for await (const event of events) {
         if (exitCode !== null) return
         if (event.type === 'thread.started') notify.thread(event.thread_id)
+        if (event.type === 'thread.settings' && !s.live?.model) {
+          notify.live?.({ model: event.model, modelName: event.model, effort: event.effort, context: 0, window: 0 })
+        }
+        if (event.type === 'context.used') {
+          const model = s.live?.model || 'Codex'
+          const context = event.context
+          if (event.window) {
+            notify.live?.({ model, modelName: s.live?.modelName || model, effort: s.live?.effort ?? null, context, window: event.window })
+            record({ k: 'usage', id: randomUUID(), at: now(), model, context, parts: event.parts })
+          }
+        }
+        if (event.type === 'context.compacted') {
+          compacted = true
+          record({ k: 'compact', id: `${id}:compact`, at: now(), text: 'Codex compacted the conversation.' })
+        }
         if (event.type === 'approval') {
           approvals.set(event.approval.id, event)
           publishApproval()
@@ -137,6 +155,8 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
         if (event.type === 'turn.failed') throw new Error(event.error.message)
         if (event.type === 'error') throw new Error(event.message)
         if (event.type === 'turn.completed' || event.type === 'turn.interrupted') complete = true
+        if (event.type === 'turn.completed' && message.compact && !compacted)
+          record({ k: 'compact', id: `${id}:compact`, at: now(), text: 'Codex compacted the conversation.' })
       }
       if (!complete && !signal.aborted) throw new Error('The reply stream ended before the turn completed.')
     } catch (error) {
@@ -199,6 +219,12 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     onExit: (listener) => io.on('exit', listener),
     submit,
     interrupt,
+    compact() {
+      if (!s.agentId || active || pending.length || exitCode !== null) return false
+      pending.push({ text: '', images: [], compact: true })
+      void drain()
+      return true
+    },
     approve(id: string, decision: CodexDecision) {
       if (id !== approvals.keys().next().value) return false
       const request = approvals.get(id)!

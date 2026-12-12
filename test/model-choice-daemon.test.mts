@@ -56,6 +56,11 @@ const answer = (brief: string): Classified | null => {
 }
 let mc: ModelChoiceConfig = MODEL_CHOICE_DEFAULTS
 let agyThere = false
+let codexThere = false
+const codexModels = [
+  { id: 'gpt-fast', name: 'Fast', efforts: ['minimal', 'medium'], defaultEffort: 'minimal', isDefault: true },
+  { id: 'gpt-deep', name: 'Deep', efforts: ['medium', 'ultra'], defaultEffort: 'medium' }
+]
 const told: ManagerAction[] = []
 let cfg: ManagerConfig = { ...MANAGER_DEFAULTS, on: false }
 const a = new Sessions(
@@ -82,7 +87,12 @@ const m = new Manager(a, { config: async () => cfg, gatherMs: 300, everyMs: 600,
 const models = new ModelChoice({
   sessions: a,
   config: async () => mc,
-  available: async () => ({ agy: agyThere, agyModels: agyThere ? ['gemini-flash'] : [] }),
+  available: async () => ({
+    agy: agyThere,
+    agyModels: agyThere ? ['gemini-flash'] : [],
+    codex: codexThere,
+    codexModels: codexThere ? codexModels : []
+  }),
   accounts: async () => [account],
   configDirOf: () => null,
   signedIn: () => null,
@@ -193,6 +203,40 @@ test('helpers get Auto when they name no model, unless it is off; a missing agy 
   a.kill(g)
   agyThere = false
   mc = MODEL_CHOICE_DEFAULTS
+})
+
+test('Codex Auto starts on the configured tier and escalation changes the same thread', async () => {
+  codexThere = true
+  mc = parseModelChoice({
+    tiers: {
+      standard: { agent: 'codex', model: 'gpt-fast', effort: 'minimal' },
+      heavy: { agent: 'codex', model: 'gpt-deep', effort: 'ultra' }
+    }
+  })
+  try {
+    // An empty session lets us exercise the daemon without opening a network turn.
+    const s = await a.start({ dir: repo, model: 'auto' })
+    assert.deepEqual([s.agent, s.pick?.tier, s.live?.model, s.live?.effort], ['codex', 'standard', 'gpt-fast', 'minimal'])
+    const thread = 'existing-codex-thread'
+    s.agentId = thread
+    s.escalation = await models.target(s, 'asked', 'User requested a stronger model')
+    assert.equal(s.escalation?.how, 'switch')
+    await models.act(s, 'apply')
+    assert.deepEqual([s.live?.model, s.live?.effort, s.agentId, s.running], ['gpt-deep', 'ultra', thread, true])
+    await models.act(s, 'undo')
+    assert.deepEqual([s.live?.model, s.live?.effort, s.agentId, s.running], ['gpt-fast', 'minimal', thread, true])
+    await a.stopped(s)
+    await a.resume(s)
+    assert.deepEqual([s.live?.model, s.live?.effort, s.agentId], ['gpt-fast', 'minimal', thread])
+
+    const lead = await started(await a.start({ dir: repo, model: 'opus' }))
+    const checked = await models.check({ dir: repo, prompt: 'Implement ordinary work', parent: lead.id }, lead)
+    assert.equal(checked.pick!.agent, 'claude')
+    assert.match(checked.pick!.note!, /not available for LARP helpers/)
+  } finally {
+    codexThere = false
+    mc = MODEL_CHOICE_DEFAULTS
+  }
 })
 
 test('a resume keeps the model the session ran on', async () => {

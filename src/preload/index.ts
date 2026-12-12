@@ -37,6 +37,7 @@ const api: AgentApi = {
   interrupt: (id) => ipcRenderer.invoke('interrupt', id),
   approveCodex: (id, approval, decision) => ipcRenderer.invoke('codex-approval', id, approval, decision),
   setCodexModel: (id, model, effort) => ipcRenderer.invoke('codex-model', id, model, effort),
+  compactCodex: (id) => ipcRenderer.invoke('codex-compact', id),
   reviewBlocks: (id) => ipcRenderer.invoke('review-blocks', id),
   voice: (id, action) => ipcRenderer.invoke('voice', id, action),
   voiceCheck: (id) => ipcRenderer.invoke('voice-check', id),

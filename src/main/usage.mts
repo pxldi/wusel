@@ -3,7 +3,7 @@
 // itself while a session runs; LARP only reads the file (renewing would rotate the refresh token under
 // Claude Code's feet), so an account whose token ran out shows "Sign-in expired" until a session renews it.
 // The token goes to api.anthropic.com and nowhere else: not into logs, errors or the cache file.
-// Antigravity's quota comes from the daemon (it runs `agy usage`) and is shown as one more meter, last.
+// Antigravity and Codex quotas come from the daemon and follow the configured Claude accounts.
 // Every answer is also kept as a reading per limit, so each limit carries a forecast (shared/usage-forecast.mts).
 import { join } from 'node:path'
 import { type Account, type AccountUsage, expandHome, mapUsage } from '../../shared/accounts.mts'
@@ -23,9 +23,13 @@ export interface UsageDeps {
   fetch: (url: string, init: RequestInit) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>
   home: string
   now?: () => number
-  /** Antigravity's meter; null when agy is not installed (or the daemon is older and has no such route). */
+  /** The current Antigravity and Codex plan meters; null when there is no applicable login. */
   agy?: () => Promise<AccountUsage | null>
+  codex?: () => Promise<AccountUsage | null>
 }
+
+const OWN_LOGINS = ['agy', 'codex'] as const
+type OwnLogin = (typeof OWN_LOGINS)[number]
 
 type Oauth = { accessToken?: string; expiresAt?: number }
 
@@ -38,8 +42,8 @@ export class UsagePoller {
   /** No request for this account before then (after a 429). */
   private notBefore = new Map<string, number>()
   private running: Promise<AccountUsage[]> | null = null
-  private agy: AccountUsage | null = null
-  private agyAt = -Infinity
+  private own = new Map<OwnLogin, AccountUsage>()
+  private ownAt = new Map<OwnLogin, number>()
   /** Readings per limit (seriesKey), oldest first. */
   private series = new Map<string, UsageSample[]>()
   /** What onChange got last: a forecast can turn stale with no new answer, so a run compares with this. */
@@ -60,7 +64,11 @@ export class UsagePoller {
       ? this.known.map((a) => this.byId.get(a.id) ?? { account: pick(a), windows: [], problem: null, updatedAt: null })
       : [...this.byId.values()]
     const now = this.now()
-    return (this.agy ? [...claude, this.agy] : claude).map((u) => withForecasts(u, (k) => this.series.get(k), now))
+    return [...claude, ...this.ownMeters()].map((u) => withForecasts(u, (k) => this.series.get(k), now))
+  }
+
+  private ownMeters(): AccountUsage[] {
+    return OWN_LOGINS.flatMap((agent) => this.own.get(agent) ?? [])
   }
 
   /** The readings, for the cache file. Limits with nothing recent are left out. */
@@ -95,8 +103,10 @@ export class UsagePoller {
   /** Numbers from an earlier run (the cache file), shown until the first answer. */
   seed(cached: AccountUsage[]): void {
     for (const u of cached) {
-      if (u?.account?.provider === 'agy') this.agy ??= u
-      else if (u?.account?.id && !this.byId.has(u.account.id)) this.byId.set(u.account.id, u)
+      const provider = u?.account?.provider
+      if (provider === 'agy' || provider === 'codex') {
+        if (!this.own.has(provider)) this.own.set(provider, u)
+      } else if (u?.account?.id && !this.byId.has(u.account.id)) this.byId.set(u.account.id, u)
     }
   }
 
@@ -122,12 +132,16 @@ export class UsagePoller {
         this.byId.set(a.id, await this.fetchOne(a))
       })
     )
-    if (this.deps.agy && now - this.agyAt >= (force ? MIN_GAP_MS : POLL_MS - 5_000)) {
-      this.agyAt = now
-      // A failed ask keeps the meter there is; null means agy is gone.
-      this.agy = await this.deps.agy().catch(() => this.agy)
-    }
-    for (const u of [...this.byId.values(), ...(this.agy ? [this.agy] : [])]) this.record(u)
+    await Promise.all(OWN_LOGINS.map(async (agent) => {
+      const meter = this.deps[agent]
+      if (!meter || now - (this.ownAt.get(agent) ?? -Infinity) < (force ? MIN_GAP_MS : POLL_MS - 5_000)) return
+      this.ownAt.set(agent, now)
+      // A failed ask keeps the last reading. A successful answer with no quota removes the meter.
+      const next = await meter().catch(() => this.own.get(agent) ?? null)
+      if (next) this.own.set(agent, next)
+      else this.own.delete(agent)
+    }))
+    for (const u of [...this.byId.values(), ...this.ownMeters()]) this.record(u)
     const after = this.list()
     const json = JSON.stringify(after)
     if (json !== this.emitted) {

@@ -25,6 +25,7 @@ export interface SessionProcess {
   kill(): void
   submit?(text: string, images?: string[]): void
   interrupt?(): void
+  compact?(): boolean
   approve?(id: string, decision: CodexDecision): boolean
 }
 
@@ -33,6 +34,7 @@ export type Launch = TerminalLaunch | {
     state(state: string): void
     thread(id: string): void
     approval?(approval: CodexApproval | null): void
+    live?(live: NonNullable<Session['live']>): void
   }): SessionProcess
 }
 

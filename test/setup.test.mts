@@ -45,6 +45,24 @@ test('agents: the binaries the daemon runs, and their logins', async () => {
   assert.equal(asked, 1)
 })
 
+test('agents: Codex readiness comes from the daemon and refresh asks for a fresh reading', async () => {
+  const calls: boolean[] = []
+  const e: Env = {
+    ...home('codex'),
+    codex: async (fresh) => {
+      calls.push(fresh)
+      return { found: true, loggedIn: fresh }
+    }
+  }
+  assert.deepEqual((await checkAgents(e)).find((a) => a.kind === 'codex'), {
+    kind: 'codex', name: 'Codex', path: 'Bundled App Server', found: true, loggedIn: false, login: 'codex login', install: null
+  })
+  assert.equal((await checkAgents(e, true)).find((a) => a.kind === 'codex')?.loggedIn, true)
+  assert.deepEqual(calls, [false, true])
+  const down: Env = { ...e, codex: async () => { throw new Error('daemon unavailable') } }
+  assert.equal((await checkAgents(down)).find((a) => a.kind === 'codex')?.loggedIn, null)
+})
+
 test('agents without waiting: agy is checking at first, known on the next call', async () => {
   let release: () => void = () => {}
   const gate = new Promise<void>((r) => (release = r))

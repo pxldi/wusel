@@ -3,7 +3,8 @@
 // each tier to an agent, model and effort. A session on a lower tier that gets stuck, repeats the same failure or is
 // asked for a stronger model gets one escalation. Finished sessions are recorded locally, and the classifier sees
 // the user's own results per task label. Pure, and no node: imports, so the renderer and the tests load it too.
-import type { AgentKind } from './agent-kind.mts'
+import { isAgentKind, type AgentKind } from './agent-kind.mts'
+import type { AgentInfo } from './protocol.ts'
 import { ASK_DEFAULTS, type AskConfig, INDEX_MAX, parseAsk, parseNotes, parseQuestions, type Question } from './clarify.mts'
 
 export type Tier = 'light' | 'standard' | 'heavy'
@@ -55,13 +56,15 @@ export const MODEL_CHOICE_DEFAULTS: ModelChoiceConfig = {
 
 const MODEL_RE = /^[\w[\].-]+$/
 const EFFORT_RE = /^(low|medium|high|xhigh|max)$/
+export const CODEX_EFFORT_RE = /^(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/
 
 function tierChoice(raw: unknown, fallback: TierChoice): TierChoice {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
   if (!r) return fallback
-  const agent: AgentKind = r.agent === 'agy' ? 'agy' : 'claude'
+  const agent = isAgentKind(r.agent) ? r.agent : 'claude'
   const model = typeof r.model === 'string' && MODEL_RE.test(r.model) && r.model !== AUTO_MODEL ? r.model : null
   if (agent === 'agy') return { agent, model, effort: null }
+  if (agent === 'codex') return { agent, model, effort: typeof r.effort === 'string' && CODEX_EFFORT_RE.test(r.effort) ? r.effort : null }
   return { agent, model: model ?? fallback.model ?? 'opus', effort: typeof r.effort === 'string' && EFFORT_RE.test(r.effort) ? r.effort : (fallback.effort ?? 'medium') }
 }
 
@@ -97,10 +100,12 @@ export function patchModelChoice(old: ModelChoiceConfig, p: unknown): ModelChoic
       for (const [tier, c] of Object.entries(v as Record<string, unknown>)) {
         if (!isTier(tier)) throw new Error(`modelChoice.tiers: no tier ${tier}`)
         const r = (c ?? {}) as Record<string, unknown>
-        if (r.agent !== 'claude' && r.agent !== 'agy') throw new Error(`modelChoice.tiers.${tier}.agent: claude or agy`)
+        if (!isAgentKind(r.agent)) throw new Error(`modelChoice.tiers.${tier}.agent: claude, agy or codex`)
         if (r.model != null && (typeof r.model !== 'string' || !MODEL_RE.test(r.model))) throw new Error(`modelChoice.tiers.${tier}.model: a model id`)
         if (r.agent === 'claude' && r.effort != null && (typeof r.effort !== 'string' || !EFFORT_RE.test(r.effort)))
           throw new Error(`modelChoice.tiers.${tier}.effort: low, medium, high, xhigh or max`)
+        if (r.agent === 'codex' && r.effort != null && (typeof r.effort !== 'string' || !CODEX_EFFORT_RE.test(r.effort)))
+          throw new Error(`modelChoice.tiers.${tier}.effort: a Codex reasoning effort`)
         next.tiers[tier] = tierChoice(r, MODEL_CHOICE_DEFAULTS.tiers[tier])
       }
     } else throw new Error(`modelChoice: no setting ${k}`)
@@ -115,25 +120,50 @@ export interface Available {
   agy: boolean
   /** Its models (`agy models` slugs); empty: not known (yet). */
   agyModels: string[]
+  /** The bundled Codex agent and the model catalog, when known. */
+  codex?: boolean
+  codexModels?: AgentInfo['models']
+  codexDefaults?: { model: string | null; effort: string | null }
+  /** Whether the Codex runtime enforces LARP's gates for helper sessions. */
+  codexHelpers?: boolean
 }
 
-/**
- * The agent, model and effort for a tier on this machine. A tier set to agy falls back to the Claude Code default
- * of that tier when agy is not installed, and to agy's own model when the slug is not among its models. A start
- * that names its agent (a lead's start_helper with `agent`) keeps it: a tier set to the other agent then gives this
- * agent's default for the tier.
- */
-export function resolveTier(tier: Tier, cfg: ModelChoiceConfig, avail: Available, agent?: AgentKind | null): TierChoice & { note: string | null } {
-  const c = cfg.tiers[tier]
-  const builtin = (a: AgentKind): TierChoice => (a === 'agy' ? { agent: 'agy', model: null, effort: null } : MODEL_CHOICE_DEFAULTS.tiers[tier])
-  if (agent && agent !== c.agent) {
-    if (agent === 'agy' && !avail.agy) return { ...MODEL_CHOICE_DEFAULTS.tiers[tier], note: 'Antigravity is not installed' }
-    return { ...builtin(agent), note: null }
+/** Use the Codex catalog to keep a configured model and effort, with the provider defaults as a fallback. */
+function resolveCodex(choice: TierChoice, availability: Available): TierChoice & { note: string | null } {
+  const { codexModels: catalog = [], codexDefaults: defaults } = availability
+  const offered = (id: string | null | undefined): boolean => !!id && (!catalog.length || catalog.some((m) => m.id === id))
+  const gone = !!choice.model && !offered(choice.model)
+  const configuredDefault = defaults?.model && offered(defaults.model) ? defaults.model : null
+  const model = (gone ? null : choice.model) ?? configuredDefault ?? catalog.find((m) => m.isDefault)?.id ?? null
+  const entry = catalog.find((m) => m.id === model)
+  const asked = gone ? null : choice.effort
+  const effort = asked ?? (!choice.model || gone || model === configuredDefault ? defaults?.effort : null) ?? entry?.defaultEffort ?? null
+  const supported = !effort || !entry?.efforts?.length || entry.efforts.includes(effort)
+  const note = gone ? `${choice.model} is not among Codex's models`
+    : !supported && asked ? `${asked} reasoning is not available on ${model}` : null
+  return { agent: 'codex', model, effort: supported ? effort : entry?.defaultEffort ?? null, note }
+}
+
+/** Resolve a tier on this machine, keeping an explicitly selected agent when it can run the session. */
+export function resolveTier(
+  tier: Tier, cfg: ModelChoiceConfig, avail: Available, agent?: AgentKind | null, helper = false
+): TierChoice & { note: string | null } {
+  const configured = cfg.tiers[tier]
+  const fallback = MODEL_CHOICE_DEFAULTS.tiers[tier]
+  const selected = agent ?? configured.agent
+  const choice = selected === configured.agent ? configured : { agent: selected, model: null, effort: null }
+  if (selected === 'codex') {
+    if (!avail.codex) return { ...fallback, note: 'Codex is not installed' }
+    if (helper && !avail.codexHelpers) return { ...fallback, note: 'Codex is not available for LARP helpers' }
+    return resolveCodex(choice, avail)
   }
-  if (c.agent === 'agy' && !avail.agy) return { ...MODEL_CHOICE_DEFAULTS.tiers[tier], note: 'Antigravity is not installed' }
-  if (c.agent === 'agy' && c.model && avail.agyModels.length && !avail.agyModels.includes(c.model))
-    return { agent: 'agy', model: null, effort: null, note: `${c.model} is not among agy's models` }
-  return { ...c, note: null }
+  if (selected === 'agy') {
+    if (!avail.agy) return { ...fallback, note: 'Antigravity is not installed' }
+    if (choice.model && avail.agyModels.length && !avail.agyModels.includes(choice.model))
+      return { agent: 'agy', model: null, effort: null, note: `${choice.model} is not among agy's models` }
+    return { ...choice, note: null }
+  }
+  return { ...(selected === configured.agent ? configured : fallback), note: null }
 }
 
 // ---- Repository facts (names only)
@@ -302,7 +332,7 @@ export interface ModelPick {
 const MODEL_NAMES: Record<string, string> = { fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' }
 /** A model as a person says it: opus → Opus, claude-sonnet-5-5 → Sonnet 5.5; an agy slug as it is; null → the agent's default. */
 export function modelName(model: string | null | undefined, agent: AgentKind = 'claude'): string {
-  if (!model) return agent === 'agy' ? "Antigravity's default" : 'default model'
+  if (!model) return agent === 'agy' ? "Antigravity's default" : agent === 'codex' ? "Codex's default" : 'default model'
   if (MODEL_NAMES[model]) return MODEL_NAMES[model]
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?=$|[-[@])/.exec(model)
   if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`

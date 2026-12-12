@@ -92,7 +92,10 @@ with `codex login` on the machine that runs the LARP daemon. Codex uses the App 
 activity, and conversation history. Paste or drop images into the chat to attach them. **Stop** interrupts the
 active turn and keeps the conversation open. Choose the model and reasoning effort in New Session or the chat
 composer. Edits link to the Changes panel. Top-level sessions use workspace-write permissions in their selected
-folder. Codex requests command, file, and supported MCP approvals in LARP's chat when needed.
+folder. Codex requests command, file, and supported MCP approvals in LARP's chat when needed. Settings →
+Agents shows the bundled agent's sign-in status and configures model, reasoning effort, Auto tiers and automatic
+compaction. The sidebar displays Codex plan usage when available. Use **Compact** in the context menu or type
+`/compact`; `$` in the composer completes available Codex skills.
 
 **Antigravity CLI.** When `agy` is installed, New Session asks which agent to run.
 An agy session gets the same chat, prompt cards, live task list, status dot, ticket worktrees, helpers

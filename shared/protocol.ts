@@ -445,6 +445,12 @@ export interface SearchHit {
 }
 
 /** What the daemon starts claude with (~/.config/larp/config.json). */
+export interface CodexDefaults {
+  model: string | null
+  effort: string | null
+  compactAt: number | null
+}
+
 export interface DaemonConfig {
   /** Auto-compact window in tokens for new and resumed sessions; null = Claude Code's default. */
   autoCompactWindow: number | null
@@ -453,6 +459,8 @@ export interface DaemonConfig {
   effort: string
   /** The `agy models` slug new Antigravity sessions start with; null: agy's own choice. */
   agyModel: string | null
+  /** Defaults for new and resumed Codex sessions. */
+  codex?: CodexDefaults
   accounts: Account[]
   /** The permission mode helpers start in, the merge gate's rule, standing approvals. */
   helperMode: HelperMode

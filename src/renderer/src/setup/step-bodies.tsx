@@ -108,7 +108,8 @@ export function preloadAgents(): void {
 /** Placeholders until the first answer: the names are known, so each row has its final frame from the start. */
 const AGENT_ROWS: Pick<AgentCheck, 'kind' | 'name'>[] = [
   { kind: 'claude', name: 'Claude Code' },
-  { kind: 'agy', name: 'Antigravity CLI' }
+  { kind: 'agy', name: 'Antigravity CLI' },
+  { kind: 'codex', name: 'Codex' }
 ]
 
 /** The agent rows; the settings pass their own checks, so the section below can follow agy's. */
@@ -150,7 +151,7 @@ function AgentRow({ kind, name, a }: { kind: AgentCheck['kind']; name: string; a
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-medium text-fg">{name}</div>
           <div className="truncate font-mono text-[11px] text-fg-3">
-            {a ? <span className="fade-in">{a.path}</span> : <Bone>{`~/.local/bin/${kind}`}</Bone>}
+            {a ? <span className="fade-in">{a.path}</span> : <Bone>{kind === 'codex' ? 'Bundled App Server' : `~/.local/bin/${kind}`}</Bone>}
           </div>
         </div>
         {tone ? (
@@ -186,7 +187,7 @@ function AgentRow({ kind, name, a }: { kind: AgentCheck['kind']; name: string; a
                   </>
                 ) : (
                   <div className="text-[11.5px] leading-relaxed text-fg-3">
-                    Optional. Once it is installed at {a.path}, LARP can start Antigravity sessions too.
+                    {a.kind === 'codex' ? 'Reinstall LARP to restore the bundled Codex executable.' : <>Optional. Once it is installed at {a.path}, LARP can start Antigravity sessions too.</>}
                   </div>
                 )}
               </div>

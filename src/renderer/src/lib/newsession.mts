@@ -1,6 +1,6 @@
 // What the New session dialog sends and what it starts with: the start request from the form, the name it
 // shows before anyone types one, and the choices it remembers from the last start. Pure, so node --test runs it.
-import type { StartRequest } from '../../../../shared/protocol'
+import type { CodexDefaults, StartRequest } from '../../../../shared/protocol'
 import type { AgentKind } from '../../../../shared/agent-kind.mts'
 import { firstPrompt, shortTitle } from './firstprompt.mts'
 import { AUTO_MODEL } from '../../../../shared/model-choice.mts'
@@ -98,6 +98,7 @@ export interface Last {
   agyBase?: string | null
   codexModel?: string | null
   codexEffort?: string | null
+  codexBase?: Pick<CodexDefaults, 'model' | 'effort'>
 }
 
 export const LAST_KEY = 'larp.new-session'
@@ -115,7 +116,7 @@ export function parseLast(raw: string | null): Last {
 }
 
 /** What to remember of a start. */
-export function lastOf(f: Form, base: { model: string; effort: string }, agyBase: string | null): Last {
+export function lastOf(f: Form, base: { model: string; effort: string }, agyBase: string | null, codexBase?: CodexDefaults): Last {
   return {
     dir: f.dir ?? undefined,
     agent: f.agent,
@@ -125,7 +126,7 @@ export function lastOf(f: Form, base: { model: string; effort: string }, agyBase
     account: f.account,
     agyModel: f.agyModel,
     agyBase,
-    ...(f.agent === 'codex' ? { codexModel: f.codexModel, codexEffort: f.codexEffort } : {})
+    ...(f.agent === 'codex' ? { codexModel: f.codexModel, codexEffort: f.codexEffort, ...(codexBase ? { codexBase: { model: codexBase.model, effort: codexBase.effort } } : {}) } : {})
   }
 }
 

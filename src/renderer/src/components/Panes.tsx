@@ -990,30 +990,35 @@ function ChatPane({
   const agent = agentOf(s);
   const can = FEATURES[agent];
   const keysForPrompt = agent === "agy" ? agyKeysFor : keysFor;
+  const commandPrefix = agent === "codex" && text.startsWith("$") ? "$" : "/";
   const slash =
-    can.slashCommands && /^\/[\w:-]*$/.test(text)
+    can.slashCommands && (agent === "codex" ? /^[$/][\w:-]*$/ : /^\/[\w:-]*$/).test(text)
       ? text.slice(1).toLowerCase()
       : null;
+  useEffect(() => { setCmds(null); }, [s.dir, agent]);
   useEffect(() => {
-    if (slash != null && !cmds && agent !== "codex")
-      void window.larp.commands(s.dir, agent).then(setCmds);
+    if (slash == null || cmds) return;
+    let current = true;
+    void window.larp.commands(s.dir, agent).then((list) => { if (current) setCmds(list); }, () => { if (current) setCmds([]); });
+    return () => { current = false; };
   }, [slash, cmds, s.dir, agent]);
   const catalog = useAgents(agent === "agy" || agent === "codex");
   const agyModels = catalog.find((a) => a.kind === "agy")?.models ?? [];
   const codexModels = catalog.find((a) => a.kind === "codex")?.models ?? [];
   const matches = useMemo(() => {
     if (slash == null || !cmds) return [];
-    const starts = cmds.filter((c) => c.name.toLowerCase().startsWith(slash));
-    const has = cmds.filter(
+    const commands = agent === "codex" ? cmds.filter((c) => (c.source === "skill") === (commandPrefix === "$")) : cmds;
+    const starts = commands.filter((c) => c.name.toLowerCase().startsWith(slash));
+    const has = commands.filter(
       (c) =>
         !c.name.toLowerCase().startsWith(slash) &&
         c.name.toLowerCase().includes(slash),
     );
     return [...starts, ...has].slice(0, 8);
-  }, [slash, cmds]);
-  useEffect(() => setPick(0), [slash]);
+  }, [slash, cmds, agent, commandPrefix]);
+  useEffect(() => setPick(0), [slash, commandPrefix]);
   const complete = (name: string): void => {
-    setText(`/${name} `);
+    setText(`${commandPrefix}${name} `);
     input.current?.focus();
   };
   useEffect(() => {
@@ -1305,7 +1310,9 @@ function ChatPane({
     if (agent === "codex") {
       if (sendingCodex.current) return;
       sendingCodex.current = true;
-      void window.larp.say(s.id, t, atts).then(() => {
+      const sent = t.trim() === "/compact" && !atts.length
+        ? window.larp.compactCodex(s.id) : window.larp.say(s.id, t, atts);
+      void sent.then(() => {
         if (input.current?.value === text) setText("");
         atts.forEach(pictures.remove);
         setCtx((current) => current.filter((k) => !ctx.includes(k)));
@@ -1495,7 +1502,7 @@ function ChatPane({
                   ].join(" ")}
                 >
                   <span className="shrink-0 font-mono text-[12.5px] text-fg">
-                    /{c.name}
+                    {commandPrefix}{c.name}
                   </span>
                   <span className="min-w-0 truncate text-[11.5px] text-fg-3">
                     {c.description}
@@ -1578,10 +1585,10 @@ function ChatPane({
                         e.key === "Tab" ||
                         (e.key === "Enter" &&
                           !e.shiftKey &&
-                          text !== `/${matches[pick].name}`)
+                          text !== `${commandPrefix}${matches[pick]?.name}`)
                       ) {
                         e.preventDefault();
-                        complete(matches[pick].name);
+                        complete((matches[pick] ?? matches[0]).name);
                         return;
                       }
                       if (e.key === "Escape") {
@@ -1698,9 +1705,13 @@ function ChatPane({
                     history={history}
                     cost={can.autoCompact ? cost : null}
                     compactAt={s.compactAt ?? null}
-                    window={agent === "agy" ? s.live?.window || null : null}
+                    window={agent === "claude" ? null : s.live?.window || null}
                     autoCompact={can.autoCompact}
-                    onCompact={() => void submit(s.id, "/compact", [])}
+                    onCompact={() => {
+                      if (agent !== "codex") void submit(s.id, "/compact", []);
+                      else void window.larp.compactCodex(s.id).catch((error: Error) =>
+                        toast.error("Could not compact the Codex session", { description: error.message }));
+                    }}
                     onRestart={() =>
                       void window.larp
                         .restart(s.id)

@@ -19,6 +19,9 @@ export type CodexItem =
   | { id: string; type: 'file_change'; changes: CodexPatch[]; status: string }
   | { id: string; type: 'mcp_tool_call'; server: string; tool: string; arguments: unknown; result?: unknown; error?: { message: string }; status: string }
 export type CodexEvent =
+  | { type: 'thread.settings'; model: string; effort: string | null }
+  | { type: 'context.used'; context: number; window: number | null; parts: { input: number; output: number; cacheRead: number; cacheWrite: number } }
+  | { type: 'context.compacted' }
   | { type: 'thread.started'; thread_id: string }
   | { type: 'turn.started' }
   | { type: 'turn.completed'; usage?: unknown }
@@ -32,6 +35,7 @@ export type CodexEvent =
 type TurnSettings = TurnOptions & { model?: string; effort?: string }
 export interface CodexTurn {
   runStreamed(input: UserInput[], options: TurnSettings): Promise<{ events: AsyncGenerator<CodexEvent> }>
+  compact?(options: TurnSettings): Promise<{ events: AsyncGenerator<CodexEvent> }>
 }
 export interface CodexRuntime {
   startThread(options: ThreadOptions): CodexTurn
@@ -160,104 +164,158 @@ function approvalOf(rpc: Request, items: Map<string, CodexItem>, id: string): Co
   return null
 }
 
-type ThreadResult = { thread: { id: string } }
+type CodexSkill = { name: string; description: string; path: string; enabled: boolean }
+
+async function listSkills(client: Pick<AppServer, 'request'>, cwd?: string): Promise<CodexSkill[]> {
+  const result = await client.request<{ data: { skills: CodexSkill[] }[] }>('skills/list', { cwds: cwd ? [cwd] : [] })
+  return result.data.flatMap((entry) => entry.skills).filter((skill) => skill.enabled)
+}
+
+export function fetchCodexSkills(cwd: string): Promise<{ name: string; description: string; source: 'skill' }[]> {
+  return withCodexAppServer(async (client) => {
+    const skills = await listSkills(client, cwd)
+    return [...new Map(skills.map((skill) => [skill.name, { name: skill.name, description: skill.description, source: 'skill' as const }])).values()]
+  })
+}
+
+type ThreadResult = { thread: { id: string }; model?: string; reasoningEffort?: string | null }
 type TurnResult = { turn: { id: string; status: string; error?: { message: string } } }
 
-export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | null): CodexRuntime {
+export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | null, compactAt?: number | null): CodexRuntime {
   const client = new AppServer(env)
   const ready = client.initialize()
   const approvalPrefix = randomUUID()
   const make = (resumeId: string | null, settings: ThreadOptions): CodexTurn => {
     let thread: ThreadResult | null = null
-    return {
-      async runStreamed(input, options) {
-        async function* stream(): AsyncGenerator<CodexEvent> {
-          await ready
-          if (options.signal?.aborted) return
-          if (!thread) {
-            const config = mcp ? { mcp_servers: { [APP_ID]: { ...mcp, env: { ...mcp.env, LARP_SESSION: env.LARP_SESSION } } } } : undefined
-            thread = await client.request<ThreadResult>(resumeId ? 'thread/resume' : 'thread/start', {
-              ...(resumeId ? { threadId: resumeId, excludeTurns: true } : {}),
-              cwd: settings.workingDirectory, model: options.model ?? settings.model,
-              sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user', config
-            })
-            yield { type: 'thread.started', thread_id: thread.thread.id }
+    const run = async (input: UserInput[] | null, options: TurnSettings): Promise<{ events: AsyncGenerator<CodexEvent> }> => {
+      async function* stream(): AsyncGenerator<CodexEvent> {
+        await ready
+        if (options.signal?.aborted) return
+        if (!thread) {
+          const config = {
+            ...(compactAt ? { model_auto_compact_token_limit: compactAt } : {}),
+            ...(mcp ? { mcp_servers: { [APP_ID]: { ...mcp, env: { ...mcp.env, LARP_SESSION: env.LARP_SESSION } } } } : {})
           }
-          if (options.signal?.aborted) return
-          const threadId = thread.thread.id
-          const messages = on(client.events, 'message')
-          const items = new Map<string, CodexItem>()
-          let turnId: string | null = null
-          const interrupt = (): void => {
-            if (turnId) void client.request('turn/interrupt', { threadId, turnId }).catch(() => {})
-          }
-          options.signal?.addEventListener('abort', interrupt)
-          try {
+          thread = await client.request<ThreadResult>(resumeId ? 'thread/resume' : 'thread/start', {
+            ...(resumeId ? { threadId: resumeId, excludeTurns: true } : {}),
+            cwd: settings.workingDirectory, model: options.model ?? settings.model,
+            sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user', config
+          })
+          yield { type: 'thread.started', thread_id: thread.thread.id }
+          if (thread.model) yield { type: 'thread.settings', model: thread.model, effort: thread.reasoningEffort ?? null }
+        }
+        if (options.signal?.aborted) return
+        const threadId = thread.thread.id
+        const messages = on(client.events, 'message')
+        const items = new Map<string, CodexItem>()
+        let turnId: string | null = null
+        const interrupt = (): void => {
+          if (turnId) void client.request('turn/interrupt', { threadId, turnId }).catch(() => {})
+        }
+        options.signal?.addEventListener('abort', interrupt)
+        try {
+          if (input === null) {
+            await client.request('thread/compact/start', { threadId })
+          } else {
+            const prompt = input.find((message) => message.type === 'text')
+            const skillName = prompt?.type === 'text' ? /^\$([\w-]+)(?=\s|$)/.exec(prompt.text)?.[1] : null
+            const skill = skillName ? (await listSkills(client, settings.workingDirectory).catch(() => [])).find((entry) => entry.name === skillName) : null
+            if (options.signal?.aborted) return
             const active = await client.request<TurnResult>('turn/start', {
               threadId, model: options.model, effort: options.effort ?? settings.modelReasoningEffort,
-              input: input.map((message) => message.type === 'text'
-                ? { ...message, text_elements: [] }
-                : { type: 'localImage', path: message.path })
+              input: [
+                ...input.map((message) => message.type === 'text'
+                  ? { ...message, text_elements: [] }
+                  : { type: 'localImage', path: message.path }),
+                ...(skill ? [{ type: 'skill', name: skill.name, path: skill.path }] : [])
+              ]
             })
             turnId = active.turn.id
-            if (options.signal?.aborted) interrupt()
-            for await (const [rpc] of messages as AsyncIterable<[Request]>) {
-              if (rpc.error) throw new Error(rpc.error.message)
-              const p = rpc.params ?? {}
-              if (p.threadId && p.threadId !== threadId) continue
-              if (p.turnId && p.turnId !== turnId) continue
-              if (rpc.id !== undefined) {
-                const approval = approvalOf(rpc, items, `${approvalPrefix}:${rpc.id}`)
-                const id = rpc.id
-                const elicitation = rpc.method === 'mcpServer/elicitation/request'
-                const decide = (decision: CodexDecision): void => client.reply(id, elicitation
-                  ? { action: decision, content: decision === 'accept' ? {} : null, _meta: null }
-                  : { decision })
-                if (approval && !options.signal?.aborted) {
-                  yield { type: 'approval', approval, decide }
-                } else if (elicitation || rpc.method === 'item/commandExecution/requestApproval' || rpc.method === 'item/fileChange/requestApproval') {
-                  decide('decline')
-                } else if (rpc.method === 'item/permissions/requestApproval') {
-                  client.reply(id, { permissions: {}, scope: 'turn' })
-                } else {
-                  client.refuse(id)
-                }
-                continue
-              }
-              if (rpc.method === 'serverRequest/resolved') {
-                yield { type: 'approval.resolved', id: `${approvalPrefix}:${String(p.requestId)}` }
-              } else if (rpc.method === 'item/started' || rpc.method === 'item/completed') {
-                const item = itemOf(p.item as RecordValue)
-                if (item) {
-                  items.set(item.id, item)
-                  yield { type: rpc.method === 'item/started' ? 'item.started' : 'item.completed', item }
-                }
-              } else if (rpc.method === 'turn/completed') {
-                const turn = p.turn as TurnResult['turn']
-                if (turn.id !== turnId) continue
-                if (turn.status === 'failed') yield { type: 'turn.failed', error: turn.error ?? { message: 'Codex turn failed' } }
-                else if (turn.status === 'interrupted') yield { type: 'turn.interrupted' }
-                else yield { type: 'turn.completed' }
-                return
-              }
-            }
-          } finally {
-            options.signal?.removeEventListener('abort', interrupt)
-            await messages.return?.()
           }
+          if (options.signal?.aborted) interrupt()
+          for await (const [rpc] of messages as AsyncIterable<[Request]>) {
+            if (rpc.error) throw new Error(rpc.error.message)
+            const p = rpc.params ?? {}
+            if (p.threadId && p.threadId !== threadId) continue
+            if (turnId && p.turnId && p.turnId !== turnId) continue
+            if (rpc.id !== undefined) {
+              const approval = approvalOf(rpc, items, `${approvalPrefix}:${rpc.id}`)
+              const id = rpc.id
+              const elicitation = rpc.method === 'mcpServer/elicitation/request'
+              const decide = (decision: CodexDecision): void => client.reply(id, elicitation
+                ? { action: decision, content: decision === 'accept' ? {} : null, _meta: null }
+                : { decision })
+              if (approval && !options.signal?.aborted) {
+                yield { type: 'approval', approval, decide }
+              } else if (elicitation || rpc.method === 'item/commandExecution/requestApproval' || rpc.method === 'item/fileChange/requestApproval') {
+                decide('decline')
+              } else if (rpc.method === 'item/permissions/requestApproval') {
+                client.reply(id, { permissions: {}, scope: 'turn' })
+              } else {
+                client.refuse(id)
+              }
+              continue
+            }
+            if (rpc.method === 'turn/started' && !turnId) {
+              turnId = (p.turn as TurnResult['turn']).id
+              if (options.signal?.aborted) interrupt()
+            } else if (rpc.method === 'thread/tokenUsage/updated') {
+              const usage = p.tokenUsage as { modelContextWindow: number | null; last: {
+                totalTokens: number; inputTokens: number; outputTokens: number; cachedInputTokens: number; cacheWriteInputTokens: number
+              } }
+              yield {
+                type: 'context.used', context: usage.last.totalTokens, window: usage.modelContextWindow,
+                parts: { input: Math.max(0, usage.last.inputTokens - usage.last.cachedInputTokens - usage.last.cacheWriteInputTokens), output: usage.last.outputTokens,
+                  cacheRead: usage.last.cachedInputTokens, cacheWrite: usage.last.cacheWriteInputTokens }
+              }
+            } else if (rpc.method === 'serverRequest/resolved') {
+              yield { type: 'approval.resolved', id: `${approvalPrefix}:${String(p.requestId)}` }
+            } else if (rpc.method === 'item/started' || rpc.method === 'item/completed') {
+              const raw = p.item as RecordValue
+              if (rpc.method === 'item/completed' && raw.type === 'contextCompaction') yield { type: 'context.compacted' }
+              const item = itemOf(raw)
+              if (item) {
+                items.set(item.id, item)
+                yield { type: rpc.method === 'item/started' ? 'item.started' : 'item.completed', item }
+              }
+            } else if (rpc.method === 'turn/completed') {
+              const turn = p.turn as TurnResult['turn']
+              if (turnId && turn.id !== turnId) continue
+              if (turn.status === 'failed') yield { type: 'turn.failed', error: turn.error ?? { message: 'Codex turn failed' } }
+              else if (turn.status === 'interrupted') yield { type: 'turn.interrupted' }
+              else yield { type: 'turn.completed' }
+              return
+            }
+          }
+        } finally {
+          options.signal?.removeEventListener('abort', interrupt)
+          await messages.return?.()
         }
-        return { events: stream() }
       }
+      return { events: stream() }
     }
+    return { runStreamed: run, compact: (options) => run(null, options) }
   }
   return { startThread: (opts) => make(null, opts), resumeThread: make, close: () => client.close() }
 }
 
-export async function fetchCodexModels(): Promise<AgentInfo['models']> {
-  const client = new AppServer(process.env)
+export async function withCodexAppServer<T>(
+  task: (client: Pick<AppServer, 'request'>) => Promise<T>,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<T> {
+  const client = new AppServer(env)
   const timeout = setTimeout(() => client.close(), 5_000)
   try {
     await client.initialize()
+    return await task(client)
+  } finally {
+    clearTimeout(timeout)
+    client.close()
+  }
+}
+
+export function fetchCodexModels(): Promise<AgentInfo['models']> {
+  return withCodexAppServer(async (client) => {
     type Model = {
       model: string; displayName: string; isDefault: boolean; defaultReasoningEffort?: string
       supportedReasoningEfforts: { reasoningEffort: string }[]
@@ -273,8 +331,5 @@ export async function fetchCodexModels(): Promise<AgentInfo['models']> {
       cursor = page.nextCursor
     } while (cursor)
     return models
-  } finally {
-    clearTimeout(timeout)
-    client.close()
-  }
+  })
 }

@@ -34,6 +34,12 @@ test('Codex streams a transcript, queues messages with images, interrupts and re
   const runtime = (id: string | null, options: ThreadOptions) => {
     threads.push({ id, options })
     return {
+      async compact() {
+        return { events: (async function* (): AsyncGenerator<CodexEvent> {
+          yield { type: 'context.compacted' }
+          yield { type: 'turn.completed' }
+        })() }
+      },
       async runStreamed(input: UserInput[], { signal }: TurnOptions): Promise<{ events: AsyncGenerator<CodexEvent> }> {
         const first = !turns.length
         turns.push(input)
@@ -47,6 +53,7 @@ test('Codex streams a transcript, queues messages with images, interrupts and re
             }
             if (first) {
               yield { type: 'thread.started', thread_id: threadId }
+              yield { type: 'thread.settings', model: 'gpt-test', effort: 'medium' }
               started.resolve()
               await continueFirst.promise
               yield {
@@ -60,6 +67,7 @@ test('Codex streams a transcript, queues messages with images, interrupts and re
             yield { type: 'item.started', item: { ...command, status: 'in_progress' } }
             yield { type: 'item.completed', item: { ...command, status: 'completed' } }
             yield { type: 'item.completed', item: { id: 'answer', type: 'agent_message', text: 'Ready.' } }
+            yield { type: 'context.used', context: 120, window: 1000, parts: { input: 80, cacheRead: 10, cacheWrite: 10, output: 20 } }
             yield { type: 'turn.completed', usage: { input_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 } }
           })()
         }
@@ -70,7 +78,8 @@ test('Codex streams a transcript, queues messages with images, interrupts and re
   const notify = {
     thread: (id: string) => { session.agentId = id },
     state: (state: string) => { events.emit(state) },
-    approval: (value: Session['codexApproval']) => { events.emit('approval', value) }
+    approval: (value: Session['codexApproval']) => { events.emit('approval', value) },
+    live: (info: NonNullable<Session['live']>) => { session.live = info }
   }
   const launch = await cli.start(session, { model: null, effort: null })
   assert.ok('open' in launch)
@@ -107,6 +116,14 @@ test('Codex streams a transcript, queues messages with images, interrupts and re
   assert.deepEqual(waiting(history.slice(0, secondPrompt + 1)).map((item) => item.images), [[pathToFileURL(picture).href]])
   assert.deepEqual(waiting(history), [])
   assert.equal((await cli.lastReply(session))?.text, 'Ready.')
+  assert.deepEqual(session.live, { model: 'gpt-test', modelName: 'gpt-test', effort: 'medium', context: 120, window: 1000 })
+  const compaction = once(events, 'idle')
+  assert.equal(process.compact?.(), true)
+  assert.equal(process.compact?.(), false)
+  await compaction
+  const afterCompact = parseLines((await readLines(path)).lines, cli.parser())
+  assert.equal(afterCompact.filter((item) => item.k === 'compact').length, 1)
+  assert.equal(afterCompact.filter((item) => item.k === 'user').length, 3)
   process.kill()
 
   const resumed = await cli.resume(session)

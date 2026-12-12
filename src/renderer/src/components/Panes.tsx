@@ -44,7 +44,7 @@ import { Office } from "../office/Office";
 import { ForgePage } from "./ForgePage";
 import { DailyPane } from "./DailyPane";
 import { EveningPane } from "./ReviewEvening";
-import { VoiceButton } from "./VoiceButton";
+import { LocalVoiceButton, VoiceButton } from "./VoiceButton";
 import { ForgeDot } from "./ForgeDot";
 import { ManagerGlyph } from './ManagerIcon';
 import { StatusIcon } from "./StatusIcon";
@@ -1678,6 +1678,7 @@ function ChatPane({
                 {agent === "claude" && (
                   <VoiceButton id={s.id} voice={!!s.voice} running={running} disabled={!!ask} input={input} setText={setText} />
                 )}
+                {agent === "codex" && <LocalVoiceButton key={s.id} disabled={!!ask} input={input} setText={setText} />}
                 {codexMain && busy && !ask && !compact && canSend && (
                   <Hint label="Queue for next turn">
                     <button type="button" aria-label="Queue for next turn" onClick={() => send(true)}

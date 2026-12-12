@@ -111,6 +111,12 @@ export interface AgentApi {
   voice(id: string, action: 'start' | 'keep' | 'stop' | 'cancel'): Promise<{ text: string | null; draft?: string | null }>
   /** Whether the composer shows the mic for that session, and why it cannot be used. */
   voiceCheck(id: string): Promise<VoiceCheck>
+  localVoiceCheck(): Promise<VoiceCheck>
+  localVoiceSetup(action?: 'choose' | 'remove'): Promise<{ model: string | null; reason: string | null }>
+  beginLocalVoiceCapture(id: string): Promise<void>
+  endLocalVoiceCapture(id: string): void
+  transcribeLocalVoice(id: string, audio: Uint8Array): Promise<string>
+  cancelLocalVoice(id: string): void
   rename(id: string, name: string, key: string | null): Promise<Session>
   /** The projects (shared/projects.mts), in sidebar order. */
   projects(): Promise<Project[]>

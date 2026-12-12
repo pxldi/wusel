@@ -55,16 +55,21 @@ import { setupForge } from './forge'
 import type { HeldReview, RangePick, Review } from '../../shared/review.mts'
 import { ReviewOutbox } from '../../shared/review-outbox.mts'
 import { setupReviewQueue } from './review-queue.mts'
+import { localDictationSetup, transcribeDictation } from './local-dictation.mts'
 
 const DATA = stateDir()
 const STATE = join(DATA, 'app.json')
 const BG = { light: '#f6f6f7', dark: '#0c0d0f' }
 
 let win: BrowserWindow | null = null
-let state: { theme: ThemeMode; bounds?: Electron.Rectangle; zoom?: number; notify?: NotifyPrefs; apps?: WebApp[] } = { theme: 'system' }
+let state: { theme: ThemeMode; bounds?: Electron.Rectangle; zoom?: number; notify?: NotifyPrefs; apps?: WebApp[]; localVoiceModel?: string } = { theme: 'system' }
 /** The pinned web apps (Settings → Web apps), the presets first. */
 let webApps: WebApp[] = normalizeApps([])
 let daemonError: string | null = null
+let transcribing: { id: string; abort: AbortController } | null = null
+let microphone: { id: string; until: number } | null = null
+const microphoneArmed = (): boolean => microphone !== null && microphone.until > Date.now()
+const recordingId = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id)
 const attached = new Map<string, WebSocket>()
 /** The daemon's sessions as this app knows them; a removed one cannot come back (see shared/session-mirror.mts). */
 const mirror = new SessionMirror()
@@ -235,6 +240,17 @@ function createWindow(): void {
       spellcheck: false,
       zoomFactor: state.zoom ?? 1.2
     }
+  })
+  const desktop = win.webContents
+  desktop.session.setPermissionRequestHandler((wc, permission, respond, details) => {
+    respond(permission === 'media' && wc === desktop && details.isMainFrame && 'mediaTypes' in details
+      && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio' && microphoneArmed())
+  })
+  desktop.session.setPermissionCheckHandler((wc, permission, _origin, details) =>
+    permission === 'media' && wc === desktop && details.isMainFrame && details.mediaType === 'audio' && microphoneArmed())
+  desktop.on('destroyed', () => {
+    microphone = null
+    transcribing?.abort.abort()
   })
   win.once('ready-to-show', () => win?.show())
   win.on('focus', onWindowFocus)
@@ -407,6 +423,62 @@ ipcMain.handle('codex-model', (_e, id: string, model: string, effort: string | n
 ipcMain.handle('review-blocks', (_e, id: string) => api('POST', `/sessions/${encodeURIComponent(id)}/review-blocks`, {}))
 ipcMain.handle('voice', (_e, id: string, action: string) => api('POST', `${sid(id)}/voice`, { action }))
 ipcMain.handle('voice-check', (_e, id: string) => api('GET', `${sid(id)}/voice`))
+ipcMain.handle('local-voice-check', async () => {
+  const { voice } = await api<DaemonConfig>('GET', '/config')
+  return { show: voice === true, reason: voice ? (await localDictationSetup(state.localVoiceModel)).reason : null }
+})
+ipcMain.handle('local-voice-setup', async (e, action: unknown) => {
+  if (!win || e.senderFrame !== win.webContents.mainFrame) throw new Error('Dictation settings need the LARP window.')
+  if (action === 'choose') {
+    const picked = await dialog.showOpenDialog(win, {
+      title: 'Choose a Whisper model',
+      properties: ['openFile'],
+      filters: [{ name: 'Whisper model', extensions: ['bin'] }],
+      defaultPath: state.localVoiceModel ?? homedir()
+    })
+    if (!picked.canceled && picked.filePaths[0]) {
+      state.localVoiceModel = picked.filePaths[0]
+      await saveState()
+    }
+  } else if (action === 'remove') {
+    delete state.localVoiceModel
+    await saveState()
+  }
+  return { model: state.localVoiceModel ?? null, reason: (await localDictationSetup(state.localVoiceModel)).reason }
+})
+ipcMain.handle('local-voice-capture', async (e, id: unknown) => {
+  if (!win || e.senderFrame !== win.webContents.mainFrame || !recordingId(id)) throw new Error('Dictation needs the LARP window.')
+  const { voice } = await api<DaemonConfig>('GET', '/config')
+  if (!voice) throw new Error('Enable Voice dictation in Settings → Agents.')
+  const { reason } = await localDictationSetup(state.localVoiceModel)
+  if (reason) throw new Error(reason)
+  microphone = { id, until: Date.now() + 30_000 }
+})
+ipcMain.on('local-voice-capture-ended', (e, id: unknown) => {
+  if (win && e.senderFrame === win.webContents.mainFrame && microphone?.id === id) microphone = null
+})
+ipcMain.handle('local-voice-transcribe', async (e, id: unknown, bytes: unknown) => {
+  if (!win || e.senderFrame !== win.webContents.mainFrame || !recordingId(id)) {
+    throw new Error('Dictation needs the LARP window.')
+  }
+  if (transcribing) throw new Error('LARP is already transcribing a recording.')
+  const current = { id, abort: new AbortController() }
+  transcribing = current
+  try {
+    const { voice } = await api<DaemonConfig>('GET', '/config')
+    if (!voice) throw new Error('Enable Voice dictation in Settings → Agents.')
+    const setup = await localDictationSetup(state.localVoiceModel)
+    if (setup.reason !== null) throw new Error(setup.reason)
+    return await transcribeDictation(setup, bytes, current.abort.signal)
+  } finally {
+    if (transcribing === current) transcribing = null
+  }
+})
+ipcMain.on('local-voice-cancel', (e, id: unknown) => {
+  if (!win || e.senderFrame !== win.webContents.mainFrame) return
+  if (microphone?.id === id) microphone = null
+  if (transcribing?.id === id) transcribing?.abort.abort()
+})
 // Projects (shared/projects.mts): the daemon keeps the list; changes come back to every window as a `projects` event.
 ipcMain.handle('projects', () => api<Project[]>('GET', '/projects'))
 ipcMain.handle('add-project', (_e, p: Record<string, unknown>) => api<Project>('POST', '/projects', p))

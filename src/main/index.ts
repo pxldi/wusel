@@ -414,6 +414,8 @@ ipcMain.handle('codex-models', (_e, profile: string | null, session?: string) =>
     : `/agents/codex/models${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`))
 ipcMain.handle('codex-account', (_e, profile: string, fresh = false) =>
   api<CodexAccountStatus>('GET', `/agents/codex/account?profile=${encodeURIComponent(profile)}&fresh=${fresh ? '1' : '0'}`))
+ipcMain.handle('codex-background-start', (_e, session: string, command: string) =>
+  api('POST', `/sessions/${encodeURIComponent(session)}/codex-background-start`, { command }))
 ipcMain.handle('codex-background', (_e, session: string, itemId: string, processId: string) =>
   api('POST', `/sessions/${encodeURIComponent(session)}/codex-background`, { itemId, processId }))
 ipcMain.handle('codex-child', (_e, session: string, id: string, turnId: string, action: unknown) =>

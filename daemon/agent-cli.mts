@@ -28,6 +28,7 @@ export interface SessionProcess {
   interrupt?(): void
   compact?(): boolean
   approve?(id: string, decision: CodexDecision): boolean
+  startBackground?(command: string): Promise<void>
   stopBackground?(itemId: string, processId: string): Promise<boolean>
   controlChild?(id: string, turnId: string, action: CodexChildAction): Promise<boolean>
 }

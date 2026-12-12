@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Plus,
   SquareTerminal,
   Trash2,
   Users,
@@ -27,6 +28,8 @@ import { useTranscript } from '@/lib/transcripts'
 import { usePref } from '@/lib/prefs'
 import { layoutTransition } from '@/lib/zen.mts'
 import { Hint } from '@/components/ui/tooltip'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { canStartCodexCommand } from '../../../../../shared/codex-commands.mts'
 import { Reveal } from '../Reveal'
 import { StatusIcon } from '../StatusIcon'
 import { ReaderButton } from './Reader'
@@ -299,6 +302,49 @@ function SectionHead({ children }: { children: React.ReactNode }) {
 
 const cap = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1)
 
+function StartCommand({ s, onStarted }: { s: Session; onStarted(): void }) {
+  const [open, setOpen] = useState(false)
+  const [command, setCommand] = useState('')
+  const [starting, setStarting] = useState(false)
+  const submit = async (): Promise<void> => {
+    if (starting || !command.trim()) return
+    setStarting(true)
+    try {
+      await window.larp.startCodexBackground(s.id, command)
+      setOpen(false)
+      setCommand('')
+      onStarted()
+    } catch (error) {
+      toast.error('Could not start the Codex command', { description: (error as Error).message })
+    } finally {
+      setStarting(false)
+    }
+  }
+  return (
+    <>
+      <ReaderButton label="Start background command" onClick={() => setOpen(true)}>
+        <Plus size={14} />
+      </ReaderButton>
+      <Dialog open={open} onOpenChange={(value) => { if (!starting) setOpen(value) }}>
+        <DialogContent className="max-w-[440px] gap-3">
+          <DialogTitle>Start background command</DialogTitle>
+          <DialogDescription>Runs in the workspace sandbox for {s.dir}.</DialogDescription>
+          <form onSubmit={(event) => { event.preventDefault(); void submit() }}>
+            <input autoFocus aria-label="Shell command" value={command} onChange={(event) => setCommand(event.target.value)}
+              placeholder="Shell command" className="h-9 w-full rounded-lg border border-line bg-surface-2 px-3 font-mono text-[13px]" />
+            <div className="mt-4 flex justify-end">
+              <button type="submit" disabled={starting || !command.trim()}
+                className="h-8 rounded-lg bg-fg px-3.5 text-[12.5px] font-medium text-[var(--bg)] disabled:opacity-50">
+                {starting ? 'Starting…' : 'Start command'}
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
 export function TasksTab({ s, state, ctx }: { s: Session; state?: SideState; ctx: SideCtx }) {
   const every = useBg(s)
   const byId = useAgents(s.id)
@@ -381,6 +427,9 @@ export function TasksTab({ s, state, ctx }: { s: Session; state?: SideState; ctx
     <div ref={box} data-side-tasks className="flex h-full min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-0.5 pr-1.5 pl-3">
         <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-fg">Background tasks</span>
+        {canStartCodexCommand(s, /^win/i.test(navigator.platform)) && (
+          <StartCommand key={s.id} s={s} onStarted={() => setShowFinished(true)} />
+        )}
         {finished.length > 0 && (
           <ReaderButton label="Clear finished" onClick={() => clearFinished(s.id, finished.map((b) => b.id))}>
             <Trash2 size={12} />

@@ -37,7 +37,7 @@ export interface BgItem {
 
 /** App Server reports live terminals independently of the transcript and its tool-call receipts. */
 export function codexBgItems(terminals: CodexBackgroundTerminal[]): BgItem[] {
-  return terminals.map(({ itemId, processId, command, cwd, seenAt }) => ({
+  return terminals.map(({ itemId, processId, command, cwd, seenAt, outcome }) => ({
     id: `codex:${itemId}:${processId}`,
     kind: 'command',
     title: commandTitle({ args: { command } }),
@@ -45,11 +45,11 @@ export function codexBgItems(terminals: CodexBackgroundTerminal[]): BgItem[] {
     task: processId,
     background: true,
     startedAt: seenAt,
-    endedAt: null,
-    status: 'running',
-    exit: null,
+    endedAt: outcome?.at ?? null,
+    status: outcome?.status ?? 'running',
+    exit: outcome?.exit ?? null,
     summary: null,
-    result: null,
+    result: outcome?.text ?? null,
     codex: { itemId, processId, cwd }
   }))
 }

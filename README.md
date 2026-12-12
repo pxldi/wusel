@@ -101,8 +101,11 @@ compaction. **Approve for me** sends eligible requests to Codex's automatic revi
 Sessions keep their chosen profile when resumed. Codex helpers inherit their lead's profile and use
 LARP's gate checks before running shell commands. Native Codex subagents appear in Background tasks
 with their own transcript and **Message** and **Stop** actions while they work. That panel also lists
-and stops background terminals reported by Codex. The sidebar displays Codex plan usage when available. Choose **Compact** or type `/compact`, and type `$` to complete Codex
-skills.
+and stops background terminals reported by Codex. On Linux and macOS, **Start background command**
+runs a shell command from that panel in the session's workspace sandbox, independent of the chat.
+This action is available in ordinary top-level Codex sessions. The panel retains the most recent
+command results while the session runs. Choose **Compact** or type `/compact`, and type `$` to
+complete Codex skills. The sidebar displays Codex plan usage when available.
 
 **Remote Control** opens an existing LARP session in the Claude mobile or web app. For a stopped,
 top-level Codex session, the session menu copies a local `codex resume` command for its profile.

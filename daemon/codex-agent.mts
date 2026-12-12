@@ -2,6 +2,7 @@ import type { ThreadOptions, UserInput } from '@openai/codex-sdk'
 import { appendFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { canStartCodexCommand } from '../shared/codex-commands.mts'
 import { EventEmitter } from 'node:events'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -9,7 +10,7 @@ import type { CodexBackgroundTerminal, CodexDecision, Session, TranscriptItem } 
 import type { AgentCli, Launch, Role, SessionProcess } from './agent-cli.mts'
 import { STATE } from './state.mts'
 import { preview, readLines } from './transcript.mts'
-import { appServerRuntime, type CodexEvent, type CodexItem, type CodexMcp, type CodexRuntime, type CodexTurn } from './codex-app-server.mts'
+import { appServerRuntime, codexUserBackground, type CodexEvent, type CodexItem, type CodexMcp, type CodexRuntime, type CodexTurn } from './codex-app-server.mts'
 import { findVcsRoot } from '../shared/vcs-root.mts'
 
 const transcript = (s: Session): string => join(STATE, `${s.id}.codex.jsonl`)
@@ -54,6 +55,15 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
   // A stopped session remains attached until its active SDK turn has released the thread.
   let exitCode: number | null = null
   let input = ''
+  let nativeCommands: CodexBackgroundTerminal[] = []
+  let userCommands: CodexBackgroundTerminal[] = []
+  const publishBackground = (): void => {
+    if (exitCode === null) notify.background?.([...nativeCommands, ...userCommands])
+  }
+  const commands = codexUserBackground(env, s.dir, (jobs) => {
+    userCommands = jobs
+    publishBackground()
+  })
 
   const show = (text: string): void => {
     // Agent output is text, including when a client follows it in the terminal.
@@ -134,7 +144,8 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
           items.forEach(record)
           notify.agents?.(count, turns)
         }, (terminals) => {
-          if (exitCode === null) notify.background?.(terminals)
+          nativeCommands = terminals
+          publishBackground()
         })
         if (signal.aborted) return
         thread = resumeId ? runtime.resumeThread(resumeId, options) : runtime.startThread(options)
@@ -201,6 +212,7 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     } catch (error) {
       show(error instanceof Error ? error.message : String(error))
       exitCode = 1
+      commands.close()
     } finally {
       active = null
       if (exitCode !== null) {
@@ -248,8 +260,13 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     submit,
     sendMessage,
     interrupt,
+    async startBackground(command) {
+      if (exitCode !== null || !canStartCodexCommand(s, process.platform === 'win32')) throw new Error('This Codex session cannot start background commands.')
+      await commands.start(command)
+    },
     async stopBackground(itemId, processId) {
-      return exitCode === null && await runtime?.stopBackground?.(itemId, processId) === true
+      if (exitCode !== null) return false
+      return (await commands.stop(itemId, processId)) ?? (await runtime?.stopBackground?.(itemId, processId)) ?? false
     },
     async controlChild(id, turnId, action) {
       return exitCode === null && await runtime?.controlChild?.(id, turnId, action) === true
@@ -295,6 +312,7 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     kill() {
       if (exitCode !== null) return
       exitCode = 0
+      commands.close()
       if (pending.length) record({ k: 'queue', id: randomUUID(), at: new Date().toISOString(), op: 'popAll' })
       pending.length = 0
       if (active) active.abort()

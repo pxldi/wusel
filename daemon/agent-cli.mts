@@ -35,7 +35,7 @@ export interface SessionProcess {
 
 export type Launch = TerminalLaunch | {
   open(env: Record<string, string>, events: {
-    state(state: string): void
+    state(state: string, wake?: boolean): void
     thread(id: string): void
     approval?(approval: CodexApproval | null): void
     live?(live: NonNullable<Session['live']>): void

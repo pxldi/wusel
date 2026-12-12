@@ -5,7 +5,7 @@ import type { TranscriptItem } from '../shared/protocol.ts'
 
 type AgentItem = Extract<TranscriptItem, { k: 'agent' }>
 type AgentState = 'pendingInit' | 'running' | 'interrupted' | 'completed' | 'errored' | 'shutdown' | 'notFound'
-type Update = { id: string; parent: string; create: boolean; model?: string; description?: string; state?: AgentState; message?: string; addTool?: boolean }
+type Update = { id: string; parent: string; create: boolean; model?: string; description?: string; state?: AgentState; message?: string; addTool?: boolean; finishedTurn?: string }
 type Tracked = { row: AgentItem; state: AgentState | undefined }
 
 const active = new Set<AgentState>(['pendingInit', 'running'])
@@ -22,8 +22,10 @@ function agentUpdates(threadId: string, value: Record<string, unknown>): Update[
     switch (value.kind) {
       case 'started':
         return [{ id, parent: threadId, create: true, model: short(value.model), state: 'running' }]
-      case 'completed':
-        return [{ id, parent: threadId, create: false, state: 'completed' }]
+      case 'completed': {
+        const finishedTurn = typeof value.id === 'string' ? /^subagent-completed-(.+)$/.exec(value.id)?.[1] : undefined
+        return [{ id, parent: threadId, create: false, state: 'completed', ...(isChildId(finishedTurn) ? { finishedTurn } : {}) }]
+      }
       case 'interrupted':
         return [{ id, parent: threadId, create: false, state: 'interrupted' }]
       default:
@@ -52,8 +54,11 @@ export class CodexSubagents {
   private readonly agents = new Map<string, Tracked>()
   private readonly turns = new Map<string, { id: string; state: AgentState }>()
 
-  constructor(root: string) {
+  private readonly childDone?: () => void
+
+  constructor(root: string, childDone?: () => void) {
     this.root = root
+    this.childDone = childDone
   }
 
   has(id: string): boolean {
@@ -79,7 +84,8 @@ export class CodexSubagents {
     const { id, status } = value as { id?: unknown; status?: unknown }
     if (!isChildId(id)) return []
     const previous = this.turns.get(threadId)
-    if (!started && previous?.id !== id) return []
+    if (started ? previous?.id === id : previous?.id !== id || previous.state !== 'running') return []
+    if (!started && status !== 'interrupted' && status !== 'failed' && status !== 'completed') return []
     // A native child can send its start notification before its parent's spawn receipt.
     // Its turn grants no access until the receipt establishes the child in this journal.
     const state = started ? 'running' : status === 'interrupted' ? 'interrupted' : status === 'failed' ? 'errored' : 'completed'
@@ -114,7 +120,11 @@ export class CodexSubagents {
       // change which agent originally started it.
       const parent = previous ? previous.parent : update.parent === this.root ? null : update.parent
       const description = update.description ?? previous?.description ?? 'Subagent'
-      const state = this.turns.get(update.id)?.state ?? update.state ?? tracked?.state
+      const turn = this.turns.get(update.id)
+      if (update.finishedTurn && turn && update.finishedTurn !== turn.id) continue
+      // The parent-side completion can arrive before the child-side turn/completed.
+      if (update.finishedTurn && turn?.state === 'running') turn.state = 'completed'
+      const state = turn?.state ?? update.state ?? tracked?.state
       const finished = state !== undefined && !active.has(state)
       const stopped = state === 'interrupted' || state === 'shutdown'
       const model = update.model ?? previous?.model ?? null
@@ -129,6 +139,8 @@ export class CodexSubagents {
         tools, last, startedAt: previous?.startedAt ?? at, lastAt: at
       }
       this.agents.set(update.id, { row, state })
+      if (parent === null && (state === 'completed' || state === 'errored')
+        && (previous ? !previous.finished : !!turn)) this.childDone?.()
       if (!previous) out.push({
         k: 'tool', id: toolUseId, at, name: 'Agent', tool: 'Agent', summary: description,
         args: { description, subagent_type: 'Codex' }

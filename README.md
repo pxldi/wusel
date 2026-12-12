@@ -95,15 +95,18 @@ composer. Edits link to the Changes panel. Sessions use workspace-write permissi
 folder. Codex requests command, file, and supported MCP approvals in LARP's chat when needed.
 
 Settings → Agents shows sign-in status and configures model, reasoning effort, Auto tiers and automatic
-compaction. Add a named Codex profile there to use a separate `CODEX_HOME` and choose it in New Session.
+compaction. **Approve for me** sends eligible requests to Codex's automatic reviewer for new and
+reconnected top-level sessions. Add a named Codex profile there to use a separate `CODEX_HOME` and choose it in New Session.
 Sessions keep their chosen profile when resumed. Codex helpers inherit their lead's profile and use
 LARP's gate checks before running shell commands. Native Codex subagents appear in Background tasks
-with their own transcript and **Message** and **Stop** actions while they work. The sidebar displays
-Codex plan usage when available. Choose **Compact** or type `/compact`, and type `$` to complete Codex
+with their own transcript and **Message** and **Stop** actions while they work. That panel also lists
+and stops background terminals reported by Codex. The sidebar displays Codex plan usage when available. Choose **Compact** or type `/compact`, and type `$` to complete Codex
 skills.
 
 **Remote Control** opens an existing LARP session in the Claude mobile or web app. For a stopped,
 top-level Codex session, the session menu copies a local `codex resume` command for its profile.
+**Open in Codex** opens a stopped session from the default profile in the desktop app registered
+for Codex links. The desktop app needs access to the same Codex history on the same computer.
 **Manager** stays on Claude Code because its role requires a strict allowlist of LARP tools. Even
 with no environments and an empty MCP override, Codex App Server exposes built-in tools and can
 inherit configured MCP servers. Codex App Server currently provides neither draft-only voice

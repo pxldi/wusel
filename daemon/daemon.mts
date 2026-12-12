@@ -147,7 +147,8 @@ const codexDefaultsOf = (c: Config): CodexDefaults => {
   return {
     model: typeof x.model === 'string' && /^[\w[\].-]+$/.test(x.model) ? x.model : null,
     effort: typeof x.effort === 'string' && CODEX_EFFORT_RE.test(x.effort) ? x.effort : null,
-    compactAt: typeof x.compactAt === 'number' && Number.isSafeInteger(x.compactAt) && x.compactAt > 0 ? x.compactAt : null
+    compactAt: typeof x.compactAt === 'number' && Number.isSafeInteger(x.compactAt) && x.compactAt > 0 ? x.compactAt : null,
+    approvalsReviewer: x.approvalsReviewer === 'auto_review' ? 'auto_review' : 'user'
   }
 }
 
@@ -486,8 +487,9 @@ export async function runDaemon(): Promise<void> {
             if (!b.codex || typeof b.codex !== 'object' || Array.isArray(b.codex)) return send(res, 400, { error: 'codex defaults must be an object' })
             const codex = { ...codexDefaultsOf(next), ...b.codex } as CodexDefaults
             const parsed = codexDefaultsOf({ codex })
-            if (parsed.model !== codex.model || parsed.effort !== codex.effort || parsed.compactAt !== codex.compactAt)
-              return send(res, 400, { error: 'invalid Codex model, reasoning effort or compact threshold' })
+            if (parsed.model !== codex.model || parsed.effort !== codex.effort || parsed.compactAt !== codex.compactAt
+              || parsed.approvalsReviewer !== codex.approvalsReviewer)
+              return send(res, 400, { error: 'invalid Codex model, reasoning effort, compact threshold or approval reviewer' })
             next.codex = parsed
           }
           if ('autoCompactWindow' in b) {
@@ -857,6 +859,18 @@ export async function runDaemon(): Promise<void> {
       }
       if (parts[2] === 'codex-compact' && req.method === 'POST') {
         return sessions.compactCodex(s) ? send(res, 200, {}) : send(res, 409, { error: 'the Codex session has no idle conversation to compact' })
+      }
+      if (parts[2] === 'codex-background' && req.method === 'POST') {
+        if (req.headers['x-larp-caller'] !== undefined) return send(res, 403, { error: 'stopping a Codex background command requires the user' })
+        const { itemId, processId } = await body(req)
+        if (typeof itemId !== 'string' || typeof processId !== 'string')
+          return send(res, 400, { error: 'command item and process ids are required' })
+        try {
+          if (await sessions.stopCodexBackground(s, itemId, processId)) return send(res, 200, {})
+          return send(res, 409, { error: 'that Codex background command is no longer active' })
+        } catch (e) {
+          return send(res, 409, { error: (e as Error).message })
+        }
       }
       if (parts[2] === 'codex-child' && req.method === 'POST') {
         if (req.headers['x-larp-caller'] !== undefined) return send(res, 403, { error: 'controlling a native Codex agent requires the user' })

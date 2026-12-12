@@ -362,8 +362,8 @@ export class Sessions {
   constructor(opts: Options, emit: (e: DaemonEvent) => void) {
     this.opts = opts
     this.emit = emit
-    this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env, session, role, subagents) => appServerRuntime(env, opts.mcp, role?.window ?? opts.codex?.compactAt, {
-      role, subagents, ...(session.parent ? { gate: { session: session.id, socket: SOCKET, cwd: session.dir } } : {})
+    this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env, session, role, subagents, background) => appServerRuntime(env, opts.mcp, role?.window ?? opts.codex?.compactAt, {
+      role, subagents, background, approvalsReviewer: opts.codex?.approvalsReviewer, ...(session.parent ? { gate: { session: session.id, socket: SOCKET, cwd: session.dir } } : {})
     })) }
   }
 
@@ -400,6 +400,7 @@ export class Sessions {
       if (s.agent === 'codex') {
         s.codexApproval = null
         delete s.codexChildTurns
+        delete s.codexBackground
         s.ask = null
       }
       // A prompt from before the restart is old news: only the next one can be owed a "your turn".
@@ -1058,6 +1059,11 @@ export class Sessions {
         this.changed(s)
         if (!approval) this.flushOutbox(s)
       },
+      background: (terminals) => {
+        s.codexBackground = terminals
+        s.bgCommands = terminals.length
+        this.changed(s)
+      },
       agents: (count, turns) => {
         if (s.agents !== count || JSON.stringify(s.codexChildTurns ?? {}) !== JSON.stringify(turns)) {
           s.agents = count
@@ -1105,6 +1111,7 @@ export class Sessions {
       if (s.agent === 'codex') {
         s.codexApproval = null
         delete s.codexChildTurns
+        delete s.codexBackground
         s.agents = 0
       }
       const ours = live.stopping || this.stopping
@@ -1175,6 +1182,7 @@ export class Sessions {
     const bg = new Background()
     let agents = 0
     const countCommands = (): void => {
+      if (s.agent === 'codex') return
       const n = commandsIn(bg.list(), since)
       if (n === (s.bgCommands ?? 0)) return
       s.bgCommands = n
@@ -1939,6 +1947,10 @@ export class Sessions {
 
   compactCodex(s: Session): boolean {
     return this.live.get(s.id)?.pty.compact?.() ?? false
+  }
+
+  async stopCodexBackground(s: Session, itemId: string, processId: string): Promise<boolean> {
+    return await this.live.get(s.id)?.pty.stopBackground?.(itemId, processId) ?? false
   }
 
   async controlCodexChild(s: Session, id: string, turnId: string, action: CodexChildAction): Promise<boolean> {

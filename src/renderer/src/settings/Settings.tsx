@@ -340,6 +340,14 @@ function Agents() {
             {cfg ? <CodexModelMenu models={codex.models} model={cfg.codex?.model ?? null} effort={cfg.codex?.effort ?? null}
               onPick={(model, effort) => change({ codex: { model, effort, compactAt: cfg.codex?.compactAt ?? null } })} /> : <MenuBone />}
           </Item>
+          <Item label="Approvals" text="Approve for me sends eligible requests to Codex for review. Applies to new and reconnected main sessions.">
+            <div className="w-[228px]">
+              <Seg options={[{ v: 'user', label: 'Ask me' }, { v: 'auto_review', label: 'Approve for me' }]}
+                value={cfg?.codex?.approvalsReviewer ?? 'user'}
+                onChange={(approvalsReviewer) => change({ codex: { model: cfg?.codex?.model ?? null, effort: cfg?.codex?.effort ?? null,
+                  compactAt: cfg?.codex?.compactAt ?? null, approvalsReviewer } })} />
+            </div>
+          </Item>
           <Item label="Auto-compact at" text="Context threshold for new and reconnected sessions. Auto uses the Codex default.">
             <div className="w-[228px]">
               <Seg options={COMPACT} value={cfg ? cfg.codex?.compactAt ?? null : undefined}

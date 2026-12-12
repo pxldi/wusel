@@ -99,6 +99,7 @@ export interface AgentApi {
   codexAccount(profile: string, fresh?: boolean): Promise<CodexAccountStatus>
   setCodexModel(id: string, model: string, effort: string | null): Promise<Session>
   compactCodex(id: string): Promise<void>
+  stopCodexBackground(session: string, itemId: string, processId: string): Promise<void>
   controlCodexChild(session: string, id: string, turnId: string, action: CodexChildAction): Promise<void>
   /** Open Claude Code's /permissions on its "Recently blocked" tab; false when it could not (a prompt or a turn is up). */
   reviewBlocks(id: string): Promise<{ open: boolean; empty: boolean }>
@@ -163,6 +164,7 @@ export interface AgentApi {
   openInApp(url: string): Promise<boolean>
   /** The browser, also for Jira/Confluence (only for explicit "Open in …" buttons). */
   openExternal(url: string): void
+  openCodexSession(id: string): Promise<void>
   copy(text: string): void
   copyImage(src: string): Promise<void>
   /** Store a pasted picture as a file; returns its path. */

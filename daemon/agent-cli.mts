@@ -24,6 +24,7 @@ export interface SessionProcess {
   resize(cols: number, rows: number): void
   kill(): void
   submit?(text: string, images?: string[]): void
+  sendMessage?(text: string, images: string[], queue: boolean): Promise<void>
   interrupt?(): void
   compact?(): boolean
   approve?(id: string, decision: CodexDecision): boolean

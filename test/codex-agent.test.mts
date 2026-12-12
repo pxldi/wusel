@@ -157,3 +157,83 @@ test('Codex streams a transcript, queues messages with images, interrupts and re
   assert.ok(last?.k === 'queue' && last.op === 'popAll')
   assert.equal(turns.length, 7)
 })
+
+test('Codex steers the active turn and queues only messages that the turn cannot take', async () => {
+  const events = new EventEmitter()
+  const turns: UserInput[][] = []
+  const steering: UserInput[][] = []
+  const started = Promise.withResolvers<void>()
+  const showApproval = Promise.withResolvers<void>()
+  const decision = Promise.withResolvers<CodexDecision>()
+  const finish = Promise.withResolvers<void>()
+  const picture = join(tmp, 'steering picture.png')
+  const session: Session = {
+    id: 'test-codex-steer', key: null, name: 'Codex steering test', dir: tmp, prompt: null,
+    createdAt: new Date().toISOString(), status: 'new', statusAt: null, running: false,
+    remote: null, worktree: null, parent: null, agent: 'codex', agentId: null
+  }
+  const runtime = {
+    async runStreamed(input: UserInput[]): Promise<{ events: AsyncGenerator<CodexEvent> }> {
+      turns.push(input)
+      const first = turns.length === 1
+      return { events: (async function* () {
+        if (first) {
+          started.resolve()
+          await showApproval.promise
+          yield {
+            type: 'approval',
+            approval: { id: 'permission', title: 'Bash command', detail: 'git status', cwd: tmp, reason: null },
+            decide: decision.resolve
+          }
+          await decision.promise
+          await finish.promise
+        }
+        yield { type: 'turn.completed' }
+      })() }
+    },
+    async steer(input: UserInput[]): Promise<boolean> {
+      steering.push(input)
+      const message = input[0]
+      if (message.type !== 'text') throw new Error('test expected text')
+      if (message.text === 'Unconfirmed') throw new Error('Unconfirmed delivery')
+      return message.text !== 'Turn ended'
+    }
+  }
+  const cli = codexCli(() => ({ startThread: () => runtime, resumeThread: () => runtime }))
+  const launch = await cli.start(session, { model: null, effort: null })
+  assert.ok('open' in launch)
+  const process = launch.open({}, {
+    thread: () => {},
+    state: (state) => { events.emit(state) },
+    approval: (value) => { events.emit('approval', value) }
+  })
+  const idle = once(events, 'idle')
+  await process.sendMessage?.('Start', [], false)
+  await started.promise
+  await process.sendMessage?.('Steered', [picture], false)
+  await process.sendMessage?.('Explicit queue', [], true)
+  await process.sendMessage?.('Turn ended', [], false)
+  await assert.rejects(process.sendMessage!('Unconfirmed', [], false), /Unconfirmed delivery/)
+  const approval = once(events, 'approval')
+  showApproval.resolve()
+  await approval
+  await process.sendMessage?.('Wait for approval', [], false)
+  assert.equal(process.approve?.('permission', 'decline'), true)
+  finish.resolve()
+  await idle
+  assert.deepEqual(steering, [
+    [{ type: 'text', text: 'Steered' }, { type: 'local_image', path: picture }],
+    [{ type: 'text', text: 'Turn ended' }],
+    [{ type: 'text', text: 'Unconfirmed' }]
+  ])
+  assert.deepEqual(turns, ['Start', 'Explicit queue', 'Turn ended', 'Wait for approval'].map((text) => [{ type: 'text', text }]))
+  const history = parseLines((await readLines(cli.transcriptPath(session)!)).lines, cli.parser())
+  const steered = history.filter((item) => item.k === 'user' && item.queued)
+  assert.equal(steered.length, 1)
+  assert.ok(steered[0].k === 'user')
+  assert.equal(steered[0].text, 'Steered')
+  assert.deepEqual(steered[0].images, [pathToFileURL(picture).href])
+  assert.deepEqual(waiting(history), [])
+  assert.ok(!history.some((item) => 'text' in item && item.text === 'Unconfirmed'))
+  process.kill()
+})

@@ -13,6 +13,7 @@ import {
   FilePen,
   FileText,
   Hand,
+  ListEnd,
   Maximize2,
   MessageSquareText,
   Minimize2,
@@ -1263,6 +1264,11 @@ function ChatPane({
     else key(s.id, "\x1b");
   };
 
+  const canSend = !!(text.trim() || atts.length || ctx.length || quotes.length)
+    && !childUnavailable && !childDraftEmpty && !agentHeadWithoutText(quotes, text);
+  const codexMain = agent === "codex" && !childTarget;
+  const compact = codexMain && text.trim() === "/compact" && !atts.length && !ctx.length && !quotes.length;
+  const sendLabel = codexMain && midTurn && !compact ? (ask ? "Queue for next turn" : "Send to current turn") : "Send";
   const sendButton =
     busy && !text.trim() && !atts.length && !quotes.length ? (
       <motion.button
@@ -1279,16 +1285,16 @@ function ChatPane({
         layoutId={`send-${s.id}`}
         transition={getPref("zen") ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 40 }}
         onClick={() => send()}
-        disabled={!!childUnavailable || !!childDraftEmpty || (!text.trim() && !atts.length && !ctx.length && !quotes.length) || agentHeadWithoutText(quotes, text)}
-        title={childUnavailable ? "This Codex agent turn has ended. Remove the recipient to send elsewhere." : undefined}
-        aria-label="Send"
+        disabled={!canSend}
+        title={childUnavailable ? "This Codex agent turn has ended. Remove the recipient to send elsewhere." : sendLabel}
+        aria-label={sendLabel}
         className="ml-0.5 grid size-8 place-items-center rounded-xl bg-fg text-[var(--bg)] transition-[opacity,background-color,color] hover:opacity-90 disabled:bg-[var(--border)] disabled:text-fg-3 disabled:opacity-100"
       >
         <ArrowUp size={15} strokeWidth={2.4} />
       </motion.button>
     );
 
-  const send = (): void => {
+  const send = (queue = false): void => {
     const typed = text.trim();
     if ((!typed && !atts.length && !ctx.length && !quotes.length) || !running)
       return;
@@ -1313,7 +1319,7 @@ function ChatPane({
     const t = ctx.length
       ? `Context from ${boardName(boards, ctx)}:\n\n${blocks}\n\n---\n\n${said || `Have a look at ${ctx.join(", ")}.`}`
       : said;
-    if (ask && !childTarget) {
+    if (ask && !childTarget && agent !== "codex") {
       // While a prompt waits, typing would land in it (a digit could approve something): only free answers.
       if (other && t) answer(other);
       return;
@@ -1329,7 +1335,7 @@ function ChatPane({
       const sent = childTarget
         ? window.larp.controlCodexChild(s.id, childTarget.id, childTarget.turnId, { type: "message", text: t, images: atts })
         : t.trim() === "/compact" && !atts.length
-          ? window.larp.compactCodex(s.id) : window.larp.say(s.id, t, atts);
+          ? window.larp.compactCodex(s.id) : window.larp.say(s.id, t, atts, queue || !!ask);
       void sent.then(() => {
         if (input.current?.value === text) setText("");
         atts.forEach(pictures.remove);
@@ -1662,13 +1668,23 @@ function ChatPane({
                       : agentHeadWithoutText(quotes, text)
                         ? "Your message for the agent …"
                         : busy
-                          ? `${AGENT_SHORT[agent]} is working … ${sendKeys().join(" ")} queues the message`
+                          ? codexMain
+                            ? "Send a message to the current turn …"
+                            : `${AGENT_SHORT[agent]} is working … ${sendKeys().join(" ")} queues the message`
                           : "Describe a task or ask a question"
                   }
                   className="field-sizing-content block max-h-56 min-h-8 w-full min-w-0 flex-1 resize-none bg-transparent px-2.5 py-[6px] text-[13.5px] leading-[1.5] text-fg outline-none placeholder:text-fg-3 select-text focus-visible:outline-none"
                 />
                 {agent === "claude" && (
                   <VoiceButton id={s.id} voice={!!s.voice} running={running} disabled={!!ask} input={input} setText={setText} />
+                )}
+                {codexMain && busy && !ask && !compact && canSend && (
+                  <Hint label="Queue for next turn">
+                    <button type="button" aria-label="Queue for next turn" onClick={() => send(true)}
+                      className="grid size-8 shrink-0 place-items-center rounded-xl text-fg-3 transition-colors hover:bg-surface hover:text-fg">
+                      <ListEnd size={15} />
+                    </button>
+                  </Hint>
                 )}
                 <div className="shrink-0">{sendButton}</div>
               </div>

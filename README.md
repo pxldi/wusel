@@ -93,6 +93,8 @@ activity, and conversation history. Paste or drop images into the chat to attach
 active turn and keeps the conversation open. Choose the model and reasoning effort in New Session or the chat
 composer. Edits link to the Changes panel. Sessions use workspace-write permissions in their selected
 folder. Codex requests command, file, and supported MCP approvals in LARP's chat when needed.
+Sending a message while Codex works adds it to the current turn. Use **Queue for next turn** to let
+the current turn finish first. Messages sent while an approval is pending wait in the queue.
 
 Settings → Agents shows sign-in status and configures model, reasoning effort, Auto tiers and automatic
 compaction. **Approve for me** sends eligible requests to Codex's automatic reviewer for new and

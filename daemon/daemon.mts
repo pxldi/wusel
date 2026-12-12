@@ -827,7 +827,9 @@ export async function runDaemon(): Promise<void> {
         // text would land in the prompt and its Enter would pick an answer.
         if (b.unlessAsking === true && (s.ask || sessions.menuOnScreen(s))) return send(res, 409, { error: 'waits at a prompt' })
         sessions.cancelSelfArchive(s)
-        sessions.say(s, b.text, { images })
+        if (s.agent === 'codex' && b.unlessAsking !== true && req.headers['x-larp-caller'] === undefined)
+          await sessions.sendCodex(s, b.text, images, b.queue === true)
+        else sessions.say(s, b.text, { images })
         return send(res, 200, {})
       }
       if (parts[2] === 'codex-approval' && req.method === 'POST') {

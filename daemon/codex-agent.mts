@@ -64,6 +64,18 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     appendFileSync(transcript(s), JSON.stringify(item) + '\n', { mode: 0o600 })
   }
 
+  const userInput = (text: string, images: string[]): UserInput[] => [
+    ...(text ? [{ type: 'text' as const, text }] : []),
+    ...images.map((path) => ({ type: 'local_image' as const, path }))
+  ]
+  const recordInput = (id: string, text: string, images: string[], steered = false): void => {
+    record({
+      k: 'user', id, at: new Date().toISOString(), text, images: images.map((p) => pathToFileURL(p).href),
+      ...(steered ? { queued: true } : {})
+    })
+    show(`› ${text}`)
+  }
+
   async function turn(message: Message, signal: AbortSignal): Promise<void> {
     const id = randomUUID()
     const started = Date.now()
@@ -113,14 +125,8 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
       }
     }
     if (message.queued) record({ k: 'queue', id: `${id}:dequeue`, at: now(), op: 'dequeue' })
-    if (!message.compact) {
-      record({ k: 'user', id, at: now(), text: message.text, images: message.images.map((p) => pathToFileURL(p).href) })
-      show(`› ${message.text}`)
-    }
-    const content: UserInput[] = [
-      ...(message.text ? [{ type: 'text' as const, text: message.text }] : []),
-      ...message.images.map((path) => ({ type: 'local_image' as const, path }))
-    ]
+    if (!message.compact) recordInput(id, message.text, message.images)
+    const content = userInput(message.text, message.images)
     try {
       if (!thread) {
         runtime ??= await createRuntime(env, s, role, (items, count, turns) => {
@@ -214,6 +220,18 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     })
     void drain()
   }
+  const sendMessage = async (text: string, images: string[], queue: boolean): Promise<void> => {
+    if (exitCode !== null) throw new Error('session is not running')
+    const typed = text.trim()
+    // Skill mentions are resolved as part of a new turn. Approvals stay with their existing prompt card.
+    const steer = !queue && active && !active.signal.aborted && !approvals.size && !/^\$[\w-]+(?:\s|$)/.test(typed)
+    if (steer && await thread?.steer?.(userInput(typed, images))) {
+      recordInput(randomUUID(), typed, images, true)
+      return
+    }
+    if (exitCode !== null) throw new Error('session is not running')
+    submit(typed, images)
+  }
   queueMicrotask(() => {
     if (exitCode !== null) return
     show('Codex')
@@ -228,6 +246,7 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     onData: (listener) => io.on('data', listener),
     onExit: (listener) => io.on('exit', listener),
     submit,
+    sendMessage,
     interrupt,
     async stopBackground(itemId, processId) {
       return exitCode === null && await runtime?.stopBackground?.(itemId, processId) === true

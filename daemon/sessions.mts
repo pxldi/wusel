@@ -2172,6 +2172,13 @@ export class Sessions {
     return live ? Math.max(0, live.since + (this.opts.settleMs ?? SETTLE_MS) - Date.now()) : 0
   }
 
+  async sendCodex(s: Session, text: string, images: string[], queue: boolean): Promise<void> {
+    const process = this.live.get(s.id)?.pty
+    if (!process?.sendMessage) throw new Error('session is not running')
+    await process.sendMessage(text, images, queue)
+    this.owe(s)
+  }
+
   /**
    * Type text and Enter. `unlessAsking` (LARP's own messages: the manager's, review comments, nudges): while a prompt
    * or dialog is up nothing is typed; the text waits in the session's outbox and goes in once the dialog closes.

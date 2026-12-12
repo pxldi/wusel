@@ -79,3 +79,26 @@ test('Codex controls expose only the current turn of a known child', () => {
   assert.deepEqual(agents.turn(child, { id: turn, status: 'completed' }, false, later), [])
   assert.equal(agents.activeTurn(child), nextTurn)
 })
+
+test('Codex child cards reflect an active turn and its real command activity', () => {
+  const agents = new CodexSubagents(root)
+  const command = { type: 'commandExecution', command: 'git status --short' }
+  agents.update(root, spawn, start)
+  const [working] = agents.turn(child, { id: turn }, true, start)
+  assert.ok(working?.k === 'agent')
+  assert.equal(working.last, 'Working…')
+  assert.deepEqual(agents.update(other, command, later), [])
+  assert.deepEqual(agents.update(root, command, later), [])
+
+  const [running] = agents.update(child, command, later)
+  assert.ok(running?.k === 'agent')
+  assert.equal(running.tools, 1)
+  assert.equal(running.last, 'Running git status --short')
+  const [ran] = agents.update(child, command, later, true)
+  assert.ok(ran?.k === 'agent')
+  assert.equal(ran.tools, 1)
+  assert.equal(ran.last, 'Ran git status --short')
+  const [progress] = agents.update(child, { type: 'agentMessage', text: 'Worktree is clean.' }, later, true)
+  assert.ok(progress?.k === 'agent')
+  assert.equal(progress.last, 'Worktree is clean.')
+})

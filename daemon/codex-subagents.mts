@@ -1,10 +1,11 @@
 // Translate Codex's subagent events into the same transcript rows LARP already
 // uses for agent cards. The journal only tracks descendants of its own thread.
+import { activity } from '../shared/tool-phrases.mts'
 import type { TranscriptItem } from '../shared/protocol.ts'
 
 type AgentItem = Extract<TranscriptItem, { k: 'agent' }>
 type AgentState = 'pendingInit' | 'running' | 'interrupted' | 'completed' | 'errored' | 'shutdown' | 'notFound'
-type Update = { id: string; parent: string; create: boolean; model?: string; description?: string; state?: AgentState; message?: string }
+type Update = { id: string; parent: string; create: boolean; model?: string; description?: string; state?: AgentState; message?: string; addTool?: boolean }
 type Tracked = { row: AgentItem; state: AgentState | undefined }
 
 const active = new Set<AgentState>(['pendingInit', 'running'])
@@ -85,12 +86,21 @@ export class CodexSubagents {
     this.turns.set(threadId, { id, state })
     const tracked = this.agents.get(threadId)
     if (!tracked) return []
-    return this.apply([{ id: threadId, parent: tracked.row.parent ?? this.root, create: false }], at)
+    return this.apply([{ id: threadId, parent: tracked.row.parent ?? this.root, create: false, ...(started ? { message: 'Working…' } : {}) }], at)
   }
 
-  update(threadId: string, value: unknown, at: string): TranscriptItem[] {
+  update(threadId: string, value: unknown, at: string, completed = false): TranscriptItem[] {
     if ((threadId !== this.root && !this.has(threadId)) || !value || typeof value !== 'object') return []
-    return this.apply(agentUpdates(threadId, value as Record<string, unknown>).filter(({ id }) => id !== threadId), at)
+    const item = value as Record<string, unknown>
+    const updates = agentUpdates(threadId, item).filter(({ id }) => id !== threadId)
+    const row = this.agents.get(threadId)?.row
+    if (row && this.activeTurn(threadId)) {
+      const command = item.type === 'commandExecution'
+      const message = command ? activity('Bash', { command: item.command }, !completed)
+        : completed && item.type === 'agentMessage' ? short(item.text, 120) : undefined
+      if (message) updates.push({ id: threadId, parent: row.parent ?? this.root, create: false, message, addTool: command && !completed })
+    }
+    return this.apply(updates, at)
   }
 
   private apply(updates: Update[], at: string): TranscriptItem[] {
@@ -108,13 +118,15 @@ export class CodexSubagents {
       const finished = state !== undefined && !active.has(state)
       const stopped = state === 'interrupted' || state === 'shutdown'
       const model = update.model ?? previous?.model ?? null
-      const last = update.message ?? previous?.last ?? null
-      if (previous && state === tracked?.state && description === previous.description && model === previous.model && last === previous.last) continue
+      const tools = (previous?.tools ?? 0) + (update.addTool ? 1 : 0)
+      const last = update.message ?? previous?.last ?? (state === 'running' ? 'Working…' : null)
+      if (previous && state === tracked?.state && description === previous.description && model === previous.model
+        && last === previous.last && tools === previous.tools) continue
       const toolUseId = `codex-agent-tool:${update.id}`
       const row: AgentItem = {
         k: 'agent', id: `agent:${update.id}`, at, agentId: update.id, toolUseId,
         type: 'Codex', model, description, parent, background: true, finished, stopped,
-        tools: previous?.tools ?? 0, last, startedAt: previous?.startedAt ?? at, lastAt: at
+        tools, last, startedAt: previous?.startedAt ?? at, lastAt: at
       }
       this.agents.set(update.id, { row, state })
       if (!previous) out.push({
@@ -123,7 +135,7 @@ export class CodexSubagents {
       })
       out.push(row)
       if (finished) out.push({
-        k: 'result', id: toolUseId, at, ok: state === 'completed' || stopped, text: last ?? ''
+        k: 'result', id: toolUseId, at, ok: state === 'completed' || stopped, text: update.message ?? ''
       })
     }
     return out

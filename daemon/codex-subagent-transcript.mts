@@ -30,10 +30,11 @@ function iso(value: unknown, fallback: string, factor = 1): string {
 function toolRows(
   item: WireItem, id: string, at: string, name: string, args: Record<string, unknown>, result: string
 ): TranscriptItem[] {
+  const summary = name === 'Bash' ? text(args.command) : text(args.file_path) || text(item.tool)
   const running = item.status === 'inProgress'
   const ok = item.status === 'completed' && object(item.result).isError !== true
   return [
-    { k: 'tool', id, at, name, tool: name, summary: '', args },
+    { k: 'tool', id, at, name, tool: name, summary, args },
     ...(!running ? [{ k: 'result' as const, id, at, ok, text: result.slice(-32_000) }] : [])
   ]
 }
@@ -70,8 +71,9 @@ function rowsOf(leaf: string, turn: Turn, fallback: string): TranscriptItem[] {
       case 'fileChange':
         if (Array.isArray(item.changes)) item.changes.map(object).forEach((change, i) => {
           if (!text(change.path)) return
-          const tool = object(change.kind).type === 'add' ? 'Write' : 'Edit'
-          rows.push(...toolRows(item, `${id}:${i}`, at, tool, { file_path: text(change.path), patch: text(change.diff) }, ''))
+          const kind = text(object(change.kind).type)
+          const tool = kind === 'add' ? 'Write' : 'Edit'
+          rows.push(...toolRows(item, `${id}:${i}`, at, tool, { file_path: text(change.path), patch: text(change.diff), patch_kind: kind }, ''))
         })
         break
       case 'contextCompaction':

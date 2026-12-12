@@ -223,3 +223,21 @@ test("a stopped agent's notification adds no line next to its card; a finished o
   assert.deepEqual(notes('killed', 'Agent "look" was stopped'), [])
   assert.equal(notes('completed', 'Agent "look" completed').length, 1)
 })
+
+test('Codex patches count changed lines in rows and edit group totals', () => {
+  const update = call('Edit', {
+    file_path: 'update.txt',
+    patch: [
+      '--- a/update.txt', '+++ b/update.txt',
+      '@@ -1,2 +1,3 @@', ' context', '---old', '+++new', '+extra',
+      '@@ -10 +11 @@', '-last', '+replacement', '\\ No newline at end of file'
+    ].join('\n')
+  })
+  const addition = call('Write', { file_path: 'new.txt', patch: 'one\ntwo\n' })
+  const deletion = call('Edit', { file_path: 'deleted.txt', patch_kind: 'delete', patch: 'first\nsecond\nthird' })
+  assert.deepEqual(lineStats(update), { add: 3, del: 2 })
+  assert.deepEqual(lineStats(addition), { add: 2, del: 0 })
+  assert.deepEqual(lineStats(deletion), { add: 0, del: 3 })
+  assert.deepEqual(summarize([update, addition, deletion]).phrases[0]?.stats, { add: 5, del: 5 })
+  assert.equal(lineStats(call('Edit', { patch: 'unavailable' })), null)
+})

@@ -293,7 +293,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
               const rows = journal.turn(p.threadId, p.turn, rpc.method === 'turn/started', at)
               if (journal.has(p.threadId)) hooks.subagents?.(rows, journal.running(), journal.activeTurns())
             } else if (rpc.method === 'item/started' || rpc.method === 'item/completed') {
-              const rows = journal.update(p.threadId, p.item, at)
+              const rows = journal.update(p.threadId, p.item, at, rpc.method === 'item/completed')
               if (rows.length) hooks.subagents?.(rows, journal.running(), journal.activeTurns())
             }
           })

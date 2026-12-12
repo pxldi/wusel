@@ -34,7 +34,7 @@ export function openImage(images: Item[], index: number): void {
 }
 
 /** A thumbnail that opens the viewer. */
-export function Thumb({ src, all, className, maxH = 224 }: { src: string; all: string[]; className?: string; maxH?: number }) {
+export function Thumb({ src, all, className, maxH = 224, alt = '' }: { src: string; all: string[]; className?: string; maxH?: number; alt?: string }) {
   // Its place is kept before it loads when its size is known (lib/imagesize); otherwise it fades in once loaded.
   const size = imageSize(src)
   const [loaded, setLoaded] = useState(!!size)
@@ -51,7 +51,7 @@ export function Thumb({ src, all, className, maxH = 224 }: { src: string; all: s
     >
       <img
         src={src}
-        alt=""
+        alt={alt}
         draggable={false}
         style={{ ...box, maxHeight: maxH }}
         onLoad={(e) => {

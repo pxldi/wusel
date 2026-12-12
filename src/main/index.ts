@@ -16,10 +16,10 @@ import {
   protocol,
   shell
 } from 'electron'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, extname, isAbsolute, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type WebSocket from 'ws'
 import type { AppInfo, Boot, NotifyPrefs, ThemeMode, WindowPrefs, WindowState } from '../../shared/app'
 import { RingGap, ringFor } from '../../shared/held.mts'
@@ -586,6 +586,18 @@ function whereOf(id: string): Where {
   return { roots, cwd: s.cwd ?? s.dir, home: homedir(), mentioned: (abs) => mentions.has(s.id, abs) }
 }
 ipcMain.handle('files:read', (_e, id: string, ref: string) => readRef(whereOf(id), String(ref)))
+ipcMain.handle('files:media', async (_e, id: string, ref: string) => {
+  const at = await locate(whereOf(id), String(ref))
+  if (!at.ok || !at.real) return null
+  const ext = extname(at.real).toLowerCase()
+  if (!(IMAGE_EXT.has(ext) || VIDEO_EXT.has(ext)) || !(await stat(at.real).catch(() => null))?.isFile()) return null
+  return pathToFileURL(at.real).href.replace(/^file:/, 'adfile:')
+})
+ipcMain.handle('files:reveal', async (_e, id: string, ref: string) => {
+  const at = await locate(whereOf(id), String(ref))
+  if (!at.ok || !at.real) throw new Error(at.ok ? 'No such file' : 'This file is outside the session’s folder')
+  shell.showItemInFolder(at.real)
+})
 /** The folder Changes shows for a session: a repository picked in its head, else the session's own folder. */
 async function changesDir(id: string, root: unknown): Promise<string> {
   const s = known.get(String(id))
@@ -915,7 +927,12 @@ app.whenReady().then(async () => {
   setNotifyPrefs(state.notify)
   webApps = normalizeApps(state.apps)
   protocol.handle('adfile', (req) => {
-    const path = decodeURIComponent(new URL(req.url).pathname)
+    let path: string
+    try {
+      path = fileURLToPath(req.url.replace(/^adfile:/, 'file:'))
+    } catch {
+      return new Response(null, { status: 404 })
+    }
     const ext = extname(path).toLowerCase()
     if (!isAbsolute(path) || !(IMAGE_EXT.has(ext) || VIDEO_EXT.has(ext))) return new Response(null, { status: 404 })
     return net.fetch(pathToFileURL(path).toString())

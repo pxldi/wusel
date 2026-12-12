@@ -61,6 +61,7 @@ test('known Codex child histories stream into the existing agent transcript', as
     })
     assert.deepEqual(items.map((item) => item.k), ['user', 'tool', 'result', 'assistant', 'turn'])
     assert.deepEqual(methods, ['thread/read', 'thread/turns/list'])
+    assert.ok(items.some((item) => item.k === 'tool' && item.summary === 'git status --short'))
     assert.ok(items.some((item) => item.k === 'assistant' && item.text === 'Fixtures are ready.'))
   } finally {
     stop()

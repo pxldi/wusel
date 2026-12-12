@@ -1,6 +1,6 @@
 // The session chat as rows: runs of tool calls folded into one line, subagents as cards, the plan under the
 // newest message of its turn. Pure, so the rules can be tested without a renderer.
-import { diffLines } from 'diff'
+import { diffLines, parsePatch } from 'diff'
 import { readAgentMessage, readAgentStop, type AgentInfo } from './agent-view.mts'
 import { agentWaits, withWait } from './agent-waits.mts'
 import { backgroundId, isWaitNote } from './background.mts'
@@ -281,6 +281,25 @@ export function lineStats(c: Pick<CallData, 'tool' | 'args'>): LineStats | null 
       else if (p.removed) s.del += lineCount(p.value)
     }
     return s
+  }
+  if ((c.tool === 'Edit' || c.tool === 'Write') && typeof c.args.patch === 'string') {
+    // Codex uses a unified patch for edits and raw file contents for additions and deletions.
+    if (c.args.patch_kind === 'add' || c.tool === 'Write') return { add: lineCount(c.args.patch), del: 0 }
+    if (c.args.patch_kind === 'delete') return { add: 0, del: lineCount(c.args.patch) }
+    try {
+      const hunks = parsePatch(c.args.patch).flatMap((file) => file.hunks)
+      if (!hunks.length) return null
+      const stats = { add: 0, del: 0 }
+      for (const hunk of hunks) {
+        for (const line of hunk.lines) {
+          if (line.startsWith('+')) stats.add++
+          else if (line.startsWith('-')) stats.del++
+        }
+      }
+      return stats
+    } catch {
+      return null
+    }
   }
   if (c.tool === 'Edit') return count(str(c.args.old_string), str(c.args.new_string))
   if (c.tool === 'MultiEdit' && Array.isArray(c.args.edits)) {

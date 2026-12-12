@@ -96,7 +96,7 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
           const diffPath = local && local !== '..' && !local.startsWith('../') && !local.startsWith('..\\') && !isAbsolute(local) ? local : null
           const changeId = `${itemId}:${index}`
           const tool = change.kind === 'add' ? 'Write' : 'Edit'
-          const args = { file_path: path, diff_path: diffPath, patch: change.diff }
+          const args = { file_path: path, diff_path: diffPath, patch: change.diff, patch_kind: change.kind }
           record({ k: 'tool', id: changeId, at: now(), name: tool, tool, summary: change.path, args })
           record({ k: 'result', id: changeId, at: now(), ok: item.status === 'completed', text: '' })
         })

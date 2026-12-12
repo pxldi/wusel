@@ -14,7 +14,26 @@ import type { Role } from './agent-cli.mts'
 
 type RpcId = string | number
 type RecordValue = Record<string, unknown>
-type Request = { id?: RpcId; method?: string; params?: RecordValue; result?: unknown; error?: { message?: string } }
+type RpcError = { code?: number; message?: string }
+type Request = { id?: RpcId; method?: string; params?: RecordValue; result?: unknown; error?: RpcError }
+
+class AppServerRejection extends Error {
+  readonly code: number | undefined
+
+  constructor(error: RpcError) {
+    super(error.message || 'Codex request failed')
+    this.code = error.code
+  }
+}
+
+/** Only requeue when the server explicitly declined the input. */
+function turnChanged(error: AppServerRejection): boolean {
+  return error.code === -32600 && (
+    error.message === 'no active turn to steer' ||
+    /^expected active turn id `[^`]+` but found `[^`]+`$/.test(error.message) ||
+    /^cannot steer a (review|compact) turn$/.test(error.message)
+  )
+}
 
 export type CodexPatch = { path: string; kind: 'add' | 'delete' | 'update'; diff: string }
 export type CodexItem =
@@ -39,6 +58,7 @@ export type CodexEvent =
 type TurnSettings = TurnOptions & { model?: string; effort?: string }
 export interface CodexTurn {
   runStreamed(input: UserInput[], options: TurnSettings): Promise<{ events: AsyncGenerator<CodexEvent> }>
+  steer?(input: UserInput[]): Promise<boolean>
   compact?(options: TurnSettings): Promise<{ events: AsyncGenerator<CodexEvent> }>
 }
 export interface CodexRuntime {
@@ -74,7 +94,7 @@ class AppServer {
       else if (typeof rpc.id === 'number') {
         const request = this.pending.get(rpc.id)
         this.pending.delete(rpc.id)
-        if (rpc.error) request?.reject(new Error(rpc.error.message || 'Codex request failed'))
+        if (rpc.error) request?.reject(new AppServerRejection(rpc.error))
         else request?.resolve(rpc.result)
       }
     })
@@ -124,6 +144,12 @@ class AppServer {
     this.child.stdin?.end()
     this.child.kill()
   }
+}
+
+function wireInput(input: UserInput[]) {
+  return input.map((message) => message.type === 'text'
+    ? { ...message, text_elements: [] }
+    : { type: 'localImage', path: message.path })
 }
 
 function itemOf(item: RecordValue): CodexItem | null {
@@ -221,6 +247,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
   let background: CodexBackground | undefined
   const make = (resumeId: string | null, settings: ThreadOptions): CodexTurn => {
     let thread: ThreadResult | null = null
+    let steerable: { id: string; client: AppServer; signal?: AbortSignal } | undefined
     const run = async (input: UserInput[] | null, options: TurnSettings): Promise<{ events: AsyncGenerator<CodexEvent> }> => {
       async function* stream(): AsyncGenerator<CodexEvent> {
         const { client, verify } = await ready
@@ -293,13 +320,12 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
             const active = await client.request<TurnResult>('turn/start', {
               threadId, model: options.model, effort: options.effort ?? settings.modelReasoningEffort,
               input: [
-                ...input.map((message) => message.type === 'text'
-                  ? { ...message, text_elements: [] }
-                  : { type: 'localImage', path: message.path }),
+                ...wireInput(input),
                 ...(skill ? [{ type: 'skill', name: skill.name, path: skill.path }] : [])
               ]
             })
             turnId = active.turn.id
+            if (active.turn.status === 'inProgress') steerable = { id: turnId, client, signal: options.signal }
           }
           if (options.signal?.aborted) interrupt()
           for await (const [rpc] of messages as AsyncIterable<[Request]>) {
@@ -350,6 +376,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
             } else if (rpc.method === 'turn/completed') {
               const turn = p.turn as TurnResult['turn']
               if (turnId && turn.id !== turnId) continue
+              if (steerable?.id === turn.id) steerable = undefined
               if (turn.status === 'failed') yield { type: 'turn.failed', error: turn.error ?? { message: 'Codex turn failed' } }
               else if (turn.status === 'interrupted') yield { type: 'turn.interrupted' }
               else yield { type: 'turn.completed' }
@@ -357,13 +384,33 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
             }
           }
         } finally {
+          if (steerable?.id === turnId) steerable = undefined
           options.signal?.removeEventListener('abort', interrupt)
           await messages.return?.()
         }
       }
       return { events: stream() }
     }
-    return { runStreamed: run, compact: (options) => run(null, options) }
+    return {
+      runStreamed: run,
+      compact: (options) => run(null, options),
+      async steer(input) {
+        const current = steerable
+        if (!thread || !current || current.signal?.aborted) return false
+        try {
+          await current.client.request('turn/steer', {
+            threadId: thread.thread.id, expectedTurnId: current.id, input: wireInput(input)
+          })
+          return true
+        } catch (error) {
+          if (error instanceof AppServerRejection) {
+            if (turnChanged(error)) return false
+            throw error
+          }
+          throw new Error('Codex disconnected before delivery could be confirmed. Check the conversation before resending.', { cause: error })
+        }
+      }
+    }
   }
   return {
     startThread: (opts) => make(null, opts),

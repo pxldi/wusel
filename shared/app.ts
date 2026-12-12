@@ -91,7 +91,7 @@ export interface AgentApi {
    */
   remove(id: string, worktree?: boolean): Promise<boolean>
   /** Send a message to a running session (no pane needed). SDK sessions also accept image paths. */
-  say(id: string, text: string, images?: string[]): Promise<void>
+  say(id: string, text: string, images?: string[], queue?: boolean): Promise<void>
   /** Interrupt the current SDK turn and keep the session open. */
   interrupt(id: string): Promise<void>
   approveCodex(id: string, approval: string, decision: CodexDecision): Promise<void>

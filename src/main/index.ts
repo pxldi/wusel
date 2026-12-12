@@ -387,8 +387,8 @@ ipcMain.handle('manager-soul-open', async () => {
   if (err) throw new Error(err)
 })
 ipcMain.handle('proposal-run', (_e, id: string) => api('POST', `/manager/proposals/${encodeURIComponent(id)}/run`))
-ipcMain.handle('say', (_e, id: string, text: string, images?: string[]) =>
-  api('POST', `/sessions/${encodeURIComponent(id)}/send`, { text, images }))
+ipcMain.handle('say', (_e, id: string, text: string, images?: string[], queue?: boolean) =>
+  api('POST', `/sessions/${encodeURIComponent(id)}/send`, { text, images, queue }))
 ipcMain.handle('interrupt', (_e, id: string) => api('POST', `/sessions/${encodeURIComponent(id)}/interrupt`))
 ipcMain.handle('codex-approval', (_e, id: string, approval: string, decision: unknown) =>
   api('POST', `/sessions/${encodeURIComponent(id)}/codex-approval`, { id: approval, decision }))

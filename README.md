@@ -98,8 +98,8 @@ Settings → Agents shows sign-in status and configures model, reasoning effort,
 compaction. Add a named Codex profile there to use a separate `CODEX_HOME` and choose it in New Session.
 Sessions keep their chosen profile when resumed. Codex helpers inherit their lead's profile and use
 LARP's gate checks before running shell commands. Native Codex subagents appear in Background tasks
-with their own transcript and **Message** and **Stop** actions while they work. The sidebar displays
-Codex plan usage when available. Choose **Compact** or type `/compact`, and type `$` to complete Codex
+with their own transcript and **Message** and **Stop** actions while they work. That panel also lists
+and stops background terminals reported by Codex. The sidebar displays Codex plan usage when available. Choose **Compact** or type `/compact`, and type `$` to complete Codex
 skills.
 
 **Remote Control** opens an existing LARP session in the Claude mobile or web app. For a stopped,

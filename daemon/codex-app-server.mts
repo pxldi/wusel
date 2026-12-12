@@ -5,9 +5,10 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { ThreadOptions, TurnOptions, UserInput } from '@openai/codex-sdk'
-import type { AgentInfo, CodexApproval, CodexChildAction, CodexDecision, TranscriptItem } from '../shared/protocol.ts'
+import type { AgentInfo, CodexApproval, CodexBackgroundTerminal, CodexChildAction, CodexDecision, TranscriptItem } from '../shared/protocol.ts'
 import { APP_ID } from '../shared/brand.mts'
 import { openCodexHelperServer, type CodexHelperGate } from './codex-helper-gate.mts'
+import { CodexBackground } from './codex-background.mts'
 import { CodexSubagents } from './codex-subagents.mts'
 import type { Role } from './agent-cli.mts'
 
@@ -44,6 +45,7 @@ export interface CodexRuntime {
   startThread(options: ThreadOptions): CodexTurn
   resumeThread(id: string, options: ThreadOptions): CodexTurn
   controlChild?(id: string, turnId: string, action: CodexChildAction): Promise<boolean>
+  stopBackground?(itemId: string, processId: string): Promise<boolean>
   close?(): void
 }
 export type CodexMcp = { command: string; args: string[]; env: Record<string, string> }
@@ -93,8 +95,11 @@ class AppServer {
     this.child.stdin!.write(JSON.stringify(message) + '\n')
   }
 
-  async initialize(): Promise<void> {
-    await this.request('initialize', { clientInfo: { name: APP_ID, title: 'LARP', version: '0.1.0' } })
+  async initialize(experimentalApi = false): Promise<void> {
+    await this.request('initialize', {
+      clientInfo: { name: APP_ID, title: 'LARP', version: '0.1.0' },
+      ...(experimentalApi ? { capabilities: { experimentalApi } } : {})
+    })
     this.write({ method: 'initialized' })
   }
 
@@ -188,6 +193,7 @@ type TurnResult = { turn: { id: string; status: string; error?: { message: strin
 interface RuntimeHooks {
   role?: Role | null
   gate?: CodexHelperGate
+  background?(terminals: CodexBackgroundTerminal[]): void
   subagents?(items: TranscriptItem[], running: number, turns: Record<string, string>): void
 }
 
@@ -195,7 +201,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
   const open = async (args: string[]): Promise<AppServer> => {
     const client = new AppServer(env, args)
     try {
-      await client.initialize()
+      await client.initialize(!!hooks.background)
       return client
     } catch (error) {
       client.close()
@@ -210,6 +216,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
   const approvalPolicy = role?.mode === 'dontAsk' || planning ? 'never' : 'on-request'
   const approvalPrefix = randomUUID()
   let children: CodexSubagents | undefined
+  let background: CodexBackground | undefined
   const make = (resumeId: string | null, settings: ThreadOptions): CodexTurn => {
     let thread: ThreadResult | null = null
     const run = async (input: UserInput[] | null, options: TurnSettings): Promise<{ events: AsyncGenerator<CodexEvent> }> => {
@@ -232,16 +239,26 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
           thread = opened
           const journal = new CodexSubagents(thread.thread.id)
           children = journal
+          if (hooks.background) {
+            background = new CodexBackground(client, thread.thread.id, hooks.background)
+            background.refresh()
+          }
           client.events.on('message', (rpc: Request) => {
             if (rpc.error) {
               if (children === journal) {
                 children = undefined
+                background?.close()
+                background = undefined
                 hooks.subagents?.([], 0, {})
               }
               return
             }
             const p = rpc.params ?? {}
             if (typeof p.threadId !== 'string') return
+            if (p.threadId === opened.thread.id && (
+              rpc.method === 'turn/completed' ||
+              ((rpc.method === 'item/started' || rpc.method === 'item/completed') && (p.item as RecordValue)?.type === 'commandExecution')
+            )) background?.refresh()
             const at = new Date().toISOString()
             if (rpc.method === 'turn/started' || rpc.method === 'turn/completed') {
               const rows = journal.turn(p.threadId, p.turn, rpc.method === 'turn/started', at)
@@ -365,7 +382,12 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
       }
       return true
     },
+    async stopBackground(itemId, processId) {
+      return await background?.terminate(itemId, processId) ?? false
+    },
     close() {
+      background?.close()
+      background = undefined
       children = undefined
       void ready.then(({ client }) => client.close(), () => {})
     }

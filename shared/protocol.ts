@@ -71,6 +71,14 @@ import type { Question } from './clarify.mts'
 export type Status = 'new' | 'working' | 'attention' | 'waiting'
 
 export type CodexDecision = 'accept' | 'decline'
+export interface CodexBackgroundTerminal {
+  itemId: string
+  processId: string
+  command: string
+  cwd: string
+  seenAt: number
+}
+
 export type CodexChildAction = { type: 'message'; text: string; images: string[] } | { type: 'stop' }
 
 export interface CodexApproval {
@@ -136,6 +144,8 @@ export interface Session {
   codexApproval?: CodexApproval | null
   /** Native Codex child turns observed on this session's active App Server connection. */
   codexChildTurns?: Record<string, string>
+  /** Live background processes from the same Codex App Server connection. */
+  codexBackground?: CodexBackgroundTerminal[]
   /** Put away: not in the main list (stopped when archived). */
   archived?: boolean
   /** When it was archived; cleared when it is unarchived. A topic group shows it as done for a while (shared/groups.mts). */

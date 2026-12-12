@@ -858,6 +858,18 @@ export async function runDaemon(): Promise<void> {
       if (parts[2] === 'codex-compact' && req.method === 'POST') {
         return sessions.compactCodex(s) ? send(res, 200, {}) : send(res, 409, { error: 'the Codex session has no idle conversation to compact' })
       }
+      if (parts[2] === 'codex-background' && req.method === 'POST') {
+        if (req.headers['x-larp-caller'] !== undefined) return send(res, 403, { error: 'stopping a Codex background command requires the user' })
+        const { itemId, processId } = await body(req)
+        if (typeof itemId !== 'string' || typeof processId !== 'string')
+          return send(res, 400, { error: 'command item and process ids are required' })
+        try {
+          if (await sessions.stopCodexBackground(s, itemId, processId)) return send(res, 200, {})
+          return send(res, 409, { error: 'that Codex background command is no longer active' })
+        } catch (e) {
+          return send(res, 409, { error: (e as Error).message })
+        }
+      }
       if (parts[2] === 'codex-child' && req.method === 'POST') {
         if (req.headers['x-larp-caller'] !== undefined) return send(res, 403, { error: 'controlling a native Codex agent requires the user' })
         const { id, turnId, action } = await body(req)

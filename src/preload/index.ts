@@ -40,6 +40,7 @@ const api: AgentApi = {
   codexAccount: (profile, fresh) => ipcRenderer.invoke('codex-account', profile, fresh),
   setCodexModel: (id, model, effort) => ipcRenderer.invoke('codex-model', id, model, effort),
   compactCodex: (id) => ipcRenderer.invoke('codex-compact', id),
+  stopCodexBackground: (session, itemId, processId) => ipcRenderer.invoke('codex-background', session, itemId, processId),
   controlCodexChild: (session, id, turnId, action) => ipcRenderer.invoke('codex-child', session, id, turnId, action),
   reviewBlocks: (id) => ipcRenderer.invoke('review-blocks', id),
   voice: (id, action) => ipcRenderer.invoke('voice', id, action),

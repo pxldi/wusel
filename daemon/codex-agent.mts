@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { CodexDecision, Session, TranscriptItem } from '../shared/protocol.ts'
+import type { CodexBackgroundTerminal, CodexDecision, Session, TranscriptItem } from '../shared/protocol.ts'
 import type { AgentCli, Launch, Role, SessionProcess } from './agent-cli.mts'
 import { STATE } from './state.mts'
 import { preview, readLines } from './transcript.mts'
@@ -36,7 +36,8 @@ type Notify = Parameters<Extract<Launch, { open: unknown }>['open']>[1]
 type Message = { text: string; images: string[]; queued?: boolean; compact?: boolean }
 type CreateRuntime = (
   env: Record<string, string>, session: Session, role: Role | null,
-  subagents: (items: TranscriptItem[], count: number, turns: Record<string, string>) => void
+  subagents: (items: TranscriptItem[], count: number, turns: Record<string, string>) => void,
+  background: (terminals: CodexBackgroundTerminal[]) => void
 ) => CodexRuntime | Promise<CodexRuntime>
 type PendingApproval = Extract<CodexEvent, { type: 'approval' }>
 
@@ -126,6 +127,8 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
           if (exitCode !== null) return
           items.forEach(record)
           notify.agents?.(count, turns)
+        }, (terminals) => {
+          if (exitCode === null) notify.background?.(terminals)
         })
         if (signal.aborted) return
         thread = resumeId ? runtime.resumeThread(resumeId, options) : runtime.startThread(options)
@@ -226,6 +229,9 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     onExit: (listener) => io.on('exit', listener),
     submit,
     interrupt,
+    async stopBackground(itemId, processId) {
+      return exitCode === null && await runtime?.stopBackground?.(itemId, processId) === true
+    },
     async controlChild(id, turnId, action) {
       return exitCode === null && await runtime?.controlChild?.(id, turnId, action) === true
     },
@@ -281,7 +287,7 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
   }
 }
 
-export function codexCli(createRuntime: CreateRuntime = (env, _session, _role, subagents) => appServerRuntime(env, undefined, undefined, { subagents })): AgentCli {
+export function codexCli(createRuntime: CreateRuntime = (env, _session, _role, subagents, background) => appServerRuntime(env, undefined, undefined, { subagents, background })): AgentCli {
   const open = (s: Session, model: string | null, effort: string | null, resumeId: string | null, role: Role | null): Launch => {
     const options: ThreadOptions = {
       workingDirectory: s.dir,

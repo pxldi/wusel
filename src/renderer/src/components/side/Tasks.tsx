@@ -15,9 +15,10 @@ import {
   X
 } from 'lucide-react'
 import { motion, useReducedMotionConfig } from 'motion/react'
+import { toast } from 'sonner'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Session } from '../../../../../shared/protocol'
-import { type BgItem, bgItems, clock, elapsed, groupBg } from '../../../../../shared/bg-panel.mts'
+import { type BgItem, bgItems, clock, codexBgItems, elapsed, groupBg } from '../../../../../shared/bg-panel.mts'
 import { agentLine, descendants, isIdle, type AgentInfo, type AgentStatus } from '../../../../../shared/agent-view.mts'
 import { openAgent, useAgentChildren, useAgents, useZen } from '@/lib/agents'
 import { AgentClock, AgentMark, AgentRow, SwapLine } from '../AgentCard'
@@ -65,9 +66,9 @@ function useCleared(sid: string): Set<string> {
 }
 
 /** The session's background items, recomputed when its transcript changes. */
-function useBg(sid: string): BgItem[] {
-  const items = useTranscript(sid)
-  return useMemo(() => bgItems(items), [items])
+function useBg(s: Session): BgItem[] {
+  const items = useTranscript(s.id)
+  return useMemo(() => [...bgItems(items), ...codexBgItems(s.codexBackground ?? [])], [items, s.codexBackground])
 }
 
 /** A clock that ticks while `on` and the view shows. */
@@ -95,7 +96,7 @@ function useNow(on: boolean, shown: ShownStore): number {
 
 /** The tab's count: what runs right now. */
 export function TasksBadge({ s }: { s: Session }) {
-  const n = useBg(s.id).filter((b) => b.status === 'running').length
+  const n = useBg(s).filter((b) => b.status === 'running').length
   if (!n) return null
   return (
     <span data-tasks-badge data-zen-hide className="ml-auto shrink-0 rounded-full bg-[var(--warn)]/15 px-1.5 text-[10.5px] leading-[16px] font-semibold text-[var(--warn-text)] tabular-nums">
@@ -131,6 +132,7 @@ function ItemDetail({ b }: { b: BgItem }) {
           {b.detail}
         </pre>
       )}
+      {b.codex && <div className="mt-1 truncate font-mono text-[11px] text-fg-3" title={b.codex.cwd}>{b.codex.cwd}</div>}
       {end && <pre className="mt-1.5 max-h-48 overflow-y-auto font-sans text-[11.5px] leading-[1.45] whitespace-pre-wrap text-fg-3">{end}</pre>}
     </>
   )
@@ -153,6 +155,15 @@ function RunningCard({
   hit?: boolean
 }) {
   const ms = elapsed(b, now)
+  const [stopping, setStopping] = useState(false)
+  const stop = (): void => {
+    if (!b.codex || stopping) return
+    setStopping(true)
+    void window.larp.stopCodexBackground(s.id, b.codex.itemId, b.codex.processId).catch((error: Error) => {
+      setStopping(false)
+      toast.error('Could not stop the Codex command', { description: error.message })
+    })
+  }
   return (
     <div
       data-bg-card={b.id}
@@ -171,6 +182,14 @@ function RunningCard({
         <span data-bg-clock data-zen-hide className="shrink-0 text-[11px] text-fg-3 tabular-nums">
           {ms != null ? clock(ms) : ''}
         </span>
+        {b.codex && (
+          <Hint label={stopping ? 'Stopping…' : 'Stop background command'}>
+            <button type="button" aria-label="Stop background command" disabled={stopping} onClick={stop}
+              className="grid size-6 shrink-0 place-items-center rounded text-fg-3 hover:bg-surface-2 hover:text-fg disabled:opacity-50">
+              <Ban size={13} />
+            </button>
+          </Hint>
+        )}
       </div>
       <CommandBody b={b} open={open} />
     </div>
@@ -281,7 +300,7 @@ function SectionHead({ children }: { children: React.ReactNode }) {
 const cap = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1)
 
 export function TasksTab({ s, state, ctx }: { s: Session; state?: SideState; ctx: SideCtx }) {
-  const every = useBg(s.id)
+  const every = useBg(s)
   const byId = useAgents(s.id)
   const children = useAgentChildren(s.id)
   // An agent another agent started sits under that one. One that still runs after its parent is done is listed in

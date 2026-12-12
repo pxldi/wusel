@@ -5,7 +5,7 @@
 // Claude Code's <task-notification> message. Pure, so it is tested without a renderer.
 import { agentWaits, withWait } from './agent-waits.mts'
 import { background, backgroundId, stoppedTask, waitSummary } from './background.mts'
-import type { TranscriptItem } from './protocol.ts'
+import type { CodexBackgroundTerminal, TranscriptItem } from './protocol.ts'
 import { tasksOf, type Task } from './tasks.mts'
 import { toolPhrase } from './tool-phrases.mts'
 
@@ -29,9 +29,29 @@ export interface BgItem {
   /** What Claude Code said when it ended: the notification's summary and result. */
   summary: string | null
   result: string | null
+  codex?: Pick<CodexBackgroundTerminal, 'itemId' | 'processId' | 'cwd'>
   agentId?: string
   /** Subagents: tool calls so far. */
   tools?: number
+}
+
+/** App Server reports live terminals independently of the transcript and its tool-call receipts. */
+export function codexBgItems(terminals: CodexBackgroundTerminal[]): BgItem[] {
+  return terminals.map(({ itemId, processId, command, cwd, seenAt }) => ({
+    id: `codex:${itemId}:${processId}`,
+    kind: 'command',
+    title: commandTitle({ args: { command } }),
+    detail: command,
+    task: processId,
+    background: true,
+    startedAt: seenAt,
+    endedAt: null,
+    status: 'running',
+    exit: null,
+    summary: null,
+    result: null,
+    codex: { itemId, processId, cwd }
+  }))
 }
 
 export interface Notice {

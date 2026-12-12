@@ -4,7 +4,7 @@
 import type { AgentKind } from '../shared/agent-kind.mts'
 import type { HelperMode } from '../shared/helpers.mts'
 import type { AgentCalls } from '../shared/pending.mts'
-import type { CodexApproval, CodexChildAction, CodexDecision, Session, Status, TranscriptItem } from '../shared/protocol.ts'
+import type { CodexApproval, CodexBackgroundTerminal, CodexChildAction, CodexDecision, Session, Status, TranscriptItem } from '../shared/protocol.ts'
 import type { ScreenState } from '../shared/screen.mts'
 import type { LineParser } from './transcript.mts'
 
@@ -27,6 +27,7 @@ export interface SessionProcess {
   interrupt?(): void
   compact?(): boolean
   approve?(id: string, decision: CodexDecision): boolean
+  stopBackground?(itemId: string, processId: string): Promise<boolean>
   controlChild?(id: string, turnId: string, action: CodexChildAction): Promise<boolean>
 }
 
@@ -36,6 +37,7 @@ export type Launch = TerminalLaunch | {
     thread(id: string): void
     approval?(approval: CodexApproval | null): void
     live?(live: NonNullable<Session['live']>): void
+    background?(terminals: CodexBackgroundTerminal[]): void
     agents?(count: number, codexTurns: Record<string, string>): void
   }): SessionProcess
 }

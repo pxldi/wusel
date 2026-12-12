@@ -73,7 +73,7 @@ export const FEATURES: Record<AgentKind, Features> = {
     autoCompact: true,
     remoteControl: false,
     slashCommands: true,
-    subagentCards: false,
+    subagentCards: true,
     usageMeter: true,
     turnStats: true,
     runInBackground: false

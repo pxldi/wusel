@@ -35,6 +35,7 @@ export type Launch = TerminalLaunch | {
     thread(id: string): void
     approval?(approval: CodexApproval | null): void
     live?(live: NonNullable<Session['live']>): void
+    agents?(count: number): void
   }): SessionProcess
 }
 

@@ -13,10 +13,11 @@ import { parseAccounts, pickAccount } from '../shared/accounts.mts'
 import { listening, migrateFromAgentdash, migrateFromWusel, oldAppRunning, oldSocket, renamePairs } from '../shared/migrate.mts'
 import { baseDirs, configDir, defaultClaude, expandHome, isPipe } from '../shared/paths.mts'
 import { agentInfo, agyUsage, codexModels } from './agent-info.mts'
-import { fetchCodexSkills } from './codex-app-server.mts'
+import { fetchCodexSkills, withCodexAppServer } from './codex-app-server.mts'
 import { codexAccountStatus, codexUsage } from './codex-account.mts'
 import { assertCodexSessionHome, codexProfileEnv, parseCodexProfiles, validateCodexProfileHomes } from './codex-profiles.mts'
 import { DEFAULT_CODEX_PROFILE, type CodexProfile } from '../shared/codex-profiles.mts'
+import { followCodexSubagent } from './codex-subagent-transcript.mts'
 import { search } from './search.mts'
 import { follow } from './transcript.mts'
 import { QuestMcp } from './quest-mcp.mts'
@@ -309,7 +310,7 @@ export async function runDaemon(): Promise<void> {
       config()
     ])
     return { agy: installed, agyModels: agy?.find((a) => a.kind === 'agy')?.models.map((m) => m.id) ?? [],
-      codex: true, codexModels: codex, codexDefaults: codexDefaultsOf(current) }
+      codex: true, codexModels: codex, codexDefaults: codexDefaultsOf(current), codexHelpers: true }
   }
   models = new ModelChoice({
     sessions,
@@ -1033,9 +1034,15 @@ export async function runDaemon(): Promise<void> {
           ws.close(4004, 'no such session')
           return
         }
+        const child = decodeURIComponent(parts[3])
         const cli = sessions.cli(t)
-        const file = cli.agentFile(t, decodeURIComponent(parts[3]))
-        const stop = file ? follow(file, (items) => ws.send(JSON.stringify(items)), { parser: cli.parser({ sidechain: true }) }) : () => {}
+        const file = cli.agentFile(t, child)
+        const onItems = (items: unknown[]): void => ws.send(JSON.stringify(items))
+        const stop = t.agent === 'codex' ? followCodexSubagent(t, child, onItems, async (task) => {
+            await assertCodexSessionHome(t.codexProfile)
+            return withCodexAppServer(task, codexProfileEnv(process.env, t.codexProfile?.home))
+          })
+          : file ? follow(file, onItems, { parser: cli.parser({ sidechain: true }) }) : () => {}
         ws.on('close', stop)
         return
       }

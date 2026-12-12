@@ -362,7 +362,9 @@ export class Sessions {
   constructor(opts: Options, emit: (e: DaemonEvent) => void) {
     this.opts = opts
     this.emit = emit
-    this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env) => appServerRuntime(env, opts.mcp, opts.codex?.compactAt)) }
+    this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env, session, role, subagents) => appServerRuntime(env, opts.mcp, role?.window ?? opts.codex?.compactAt, {
+      role, subagents, ...(session.parent ? { gate: { session: session.id, socket: SOCKET, cwd: session.dir } } : {})
+    })) }
   }
 
   /** The CLI a session runs with. */
@@ -1055,6 +1057,12 @@ export class Sessions {
         this.changed(s)
         if (!approval) this.flushOutbox(s)
       },
+      agents: (count) => {
+        if (s.agents !== count) {
+          s.agents = count
+          this.changed(s)
+        }
+      },
       live: (info) => {
         if (JSON.stringify(info) !== JSON.stringify(s.live)) {
           s.live = info
@@ -1092,7 +1100,10 @@ export class Sessions {
       live.unfollow()
       if (this.live.get(s.id) === live) this.live.delete(s.id)
       s.ask = null
-      if (s.agent === 'codex') s.codexApproval = null
+      if (s.agent === 'codex') {
+        s.codexApproval = null
+        s.agents = 0
+      }
       const ours = live.stopping || this.stopping
       const done = (lines: string[]): void => {
         term.dispose()
@@ -1326,11 +1337,13 @@ export class Sessions {
     const pick = auto && this.opts.models && !req.manager ? (pre?.pick ?? (await this.opts.models.pick({ ...req, dir }, parent).catch(() => null))) : null
     const notes = pre?.notes ?? pick?.notes ?? []
     const agent: AgentKind = isAgentKind(req.agent) ? req.agent : pick ? pick.agent : parent ? agentOf(parent) : 'claude'
-    if (agent === 'codex' && parent) throw new Error('Codex is available for top-level sessions. Choose Claude Code or Antigravity for a helper.')
     const profileId = req.codexProfile
     if (profileId !== undefined && (agent !== 'codex' || typeof profileId !== 'string' || !profileId)) throw new Error('Choose a Codex profile only for a Codex session')
-    const codexProfile = profileId && profileId !== DEFAULT_CODEX_PROFILE.id ? await this.opts.codexProfile?.(profileId) : undefined
+    const codexProfile = agent === 'codex' && profileId === undefined
+      ? parent?.codexProfile
+      : profileId && profileId !== DEFAULT_CODEX_PROFILE.id ? await this.opts.codexProfile?.(profileId) : undefined
     if (profileId && profileId !== DEFAULT_CODEX_PROFILE.id && !codexProfile) throw new Error('No such Codex profile')
+    if (codexProfile) await assertCodexSessionHome(codexProfile)
     const lead = parent ?? null
     // A lead from before leads read their repository's rules (or a plain session then): read them now, once.
     if (lead && lead.repoRules === undefined) lead.repoRules = await repoRules(lead.dir)
@@ -1373,6 +1386,7 @@ export class Sessions {
       // Every session may lead helpers. Read once: a helper that edits the file later does not change its lead's rules.
       ...(parent ? { kind: 'helper' as const } : { repoRules: await repoRules(dir) }),
       ...(lead && agent === 'claude' ? helperTools(req) : {}),
+      ...(lead && agent === 'codex' && helperTools(req).window ? { window: helperTools(req).window } : {}),
       ...(lead
         ? {
             gates: mergeGates(DEFAULT_GATES, lead.repoRules?.gates ?? [], parseGates(req.gates)).map((g) => ({ ...g, open: null })),

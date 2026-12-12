@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { CodexDecision, Session, TranscriptItem } from '../shared/protocol.ts'
-import type { AgentCli, Launch, SessionProcess } from './agent-cli.mts'
+import type { AgentCli, Launch, Role, SessionProcess } from './agent-cli.mts'
 import { STATE } from './state.mts'
 import { preview, readLines } from './transcript.mts'
 import { appServerRuntime, type CodexEvent, type CodexItem, type CodexMcp, type CodexRuntime, type CodexTurn } from './codex-app-server.mts'
@@ -34,10 +34,13 @@ async function lastReply(s: Session, raw = 0): Promise<Session['last']> {
 
 type Notify = Parameters<Extract<Launch, { open: unknown }>['open']>[1]
 type Message = { text: string; images: string[]; queued?: boolean; compact?: boolean }
-type CreateRuntime = (env: Record<string, string>) => CodexRuntime | Promise<CodexRuntime>
+type CreateRuntime = (
+  env: Record<string, string>, session: Session, role: Role | null,
+  subagents: (items: TranscriptItem[], count: number) => void
+) => CodexRuntime | Promise<CodexRuntime>
 type PendingApproval = Extract<CodexEvent, { type: 'approval' }>
 
-function connect(s: Session, env: Record<string, string>, notify: Notify, options: ThreadOptions, resumeId: string | null, createRuntime: CreateRuntime): SessionProcess {
+function connect(s: Session, env: Record<string, string>, notify: Notify, options: ThreadOptions, resumeId: string | null, role: Role | null, createRuntime: CreateRuntime): SessionProcess {
   let thread: CodexTurn | null = null
   let runtime: CodexRuntime | null = null
   const approvals = new Map<string, PendingApproval>()
@@ -119,7 +122,11 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     ]
     try {
       if (!thread) {
-        runtime ??= await createRuntime(env)
+        runtime ??= await createRuntime(env, s, role, (items, count) => {
+          if (exitCode !== null) return
+          items.forEach(record)
+          notify.agents?.(count)
+        })
         if (signal.aborted) return
         thread = resumeId ? runtime.resumeThread(resumeId, options) : runtime.startThread(options)
       }
@@ -271,8 +278,8 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
   }
 }
 
-export function codexCli(createRuntime: CreateRuntime = appServerRuntime): AgentCli {
-  const open = (s: Session, model: string | null, effort: string | null, resumeId: string | null): Launch => {
+export function codexCli(createRuntime: CreateRuntime = (env) => appServerRuntime(env)): AgentCli {
+  const open = (s: Session, model: string | null, effort: string | null, resumeId: string | null, role: Role | null): Launch => {
     const options: ThreadOptions = {
       workingDirectory: s.dir,
       skipGitRepoCheck: true,
@@ -281,20 +288,20 @@ export function codexCli(createRuntime: CreateRuntime = appServerRuntime): Agent
       ...(model ? { model } : {}),
       ...(effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'xhigh' ? { modelReasoningEffort: effort } : {})
     }
-    return { open: (env, notify) => connect(s, env, notify, options, resumeId, createRuntime) }
+    return { open: (env, notify) => connect(s, env, notify, options, resumeId, role, createRuntime) }
   }
   return {
     kind: 'codex',
     async start(s, o) {
-      return open(s, o.model ?? s.live?.model ?? null, o.effort ?? s.live?.effort ?? null, null)
+      return open(s, o.model ?? s.live?.model ?? null, o.effort ?? s.live?.effort ?? null, null, o.role ?? null)
     },
-    async resume(s) {
-      return s.agentId ? open(s, s.live?.model ?? null, s.live?.effort ?? null, s.agentId) : null
+    async resume(s, role) {
+      return s.agentId ? open(s, s.live?.model ?? null, s.live?.effort ?? null, s.agentId, role ?? null) : null
     },
     transcriptPath: transcript,
     parser: () => parse,
     lastReply,
-    runningAgents: async () => 0,
+    runningAgents: async () => null,
     followAgents: () => () => {},
     agentFile: () => null,
     readScreen: () => ({ working: null, mode: null, effort: null, prompt: null }),

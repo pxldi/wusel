@@ -91,11 +91,19 @@ board is set up) and Office; an install from before keeps every entry it showed.
 with `codex login` on the machine that runs the LARP daemon. Codex uses the App Server for chat, tool
 activity, and conversation history. Paste or drop images into the chat to attach them. **Stop** interrupts the
 active turn and keeps the conversation open. Choose the model and reasoning effort in New Session or the chat
-composer. Edits link to the Changes panel. Top-level sessions use workspace-write permissions in their selected
-folder. Codex requests command, file, and supported MCP approvals in LARP's chat when needed. Settings →
+composer. Edits link to the Changes panel. Sessions use workspace-write permissions in their selected folder. Codex helpers use LARP's gate checks
+before they can run shell commands, and Codex subagents appear in the existing agent cards. Codex requests command, file, and supported MCP approvals in LARP's chat when needed. Settings →
 Agents shows the bundled agent's sign-in status and configures model, reasoning effort, Auto tiers and automatic
 compaction. The sidebar displays Codex plan usage when available. Use **Compact** in the context menu or type
 `/compact`; `$` in the composer completes available Codex skills.
+
+Two integrations currently require Claude Code:
+
+- **Remote Control** opens an existing LARP session in the Claude mobile or web app. LARP's Codex sessions
+  have no handoff to ChatGPT or the Codex app. LARP uses Codex App Server to attach its own chat client.
+- **Manager** acts through an allowlist of LARP tools. LARP keeps this role on Claude Code because the
+  bundled Codex App Server cannot enforce that allowlist. Disabling the thread's environments still exposes
+  built-in tools, and an empty MCP override still inherits servers from the signed-in Codex configuration.
 
 **Antigravity CLI.** When `agy` is installed, New Session asks which agent to run.
 An agy session gets the same chat, prompt cards, live task list, status dot, ticket worktrees, helpers

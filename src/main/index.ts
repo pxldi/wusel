@@ -392,6 +392,11 @@ ipcMain.handle('interrupt', (_e, id: string) => api('POST', `/sessions/${encodeU
 ipcMain.handle('codex-approval', (_e, id: string, approval: string, decision: unknown) =>
   api('POST', `/sessions/${encodeURIComponent(id)}/codex-approval`, { id: approval, decision }))
 ipcMain.handle('codex-compact', (_e, id: string) => api('POST', `/sessions/${encodeURIComponent(id)}/codex-compact`))
+ipcMain.handle('codex-models', (_e, profile: string | null, session?: string) =>
+  api('GET', session ? `/sessions/${encodeURIComponent(session)}/codex-models`
+    : `/agents/codex/models${profile ? `?profile=${encodeURIComponent(profile)}` : ''}`))
+ipcMain.handle('codex-account', (_e, profile: string, fresh = false) =>
+  api<CodexAccountStatus>('GET', `/agents/codex/account?profile=${encodeURIComponent(profile)}&fresh=${fresh ? '1' : '0'}`))
 ipcMain.handle('codex-model', (_e, id: string, model: string, effort: string | null) =>
   api('PATCH', `/sessions/${encodeURIComponent(id)}/codex-model`, { model, effort }))
 ipcMain.handle('review-blocks', (_e, id: string) => api('POST', `/sessions/${encodeURIComponent(id)}/review-blocks`, {}))
@@ -641,7 +646,10 @@ const usage = new UsagePoller(
     home: homedir(),
     // An older daemon has no such route: then no Antigravity meter.
     agy: () => api<AccountUsage | null>('GET', '/agents/agy/usage'),
-    codex: () => api<AccountUsage | null>('GET', '/agents/codex/usage')
+    codex: () => api<AccountUsage[]>('GET', '/agents/codex/quotas').catch((e) => {
+      if (e?.status === 404) return api<AccountUsage | null>('GET', '/agents/codex/usage')
+      throw e
+    })
   },
   (u) => {
     send('usage', u)
@@ -747,9 +755,10 @@ ipcMain.handle('save-image', async (_e, bytes: Uint8Array, mime: string) => {
   await writeFile(path, Buffer.from(bytes))
   return path
 })
-ipcMain.handle('commands', async (_e, dir: string, agent?: string) => {
+ipcMain.handle('commands', async (_e, dir: string, agent?: string, session?: string) => {
   if (agent === 'codex') {
-    const skills = await api<Awaited<ReturnType<typeof listCommands>>>('GET', `/agents/codex/skills?dir=${encodeURIComponent(dir)}`).catch(() => [])
+    const path = session ? `/sessions/${encodeURIComponent(session)}/codex-skills` : `/agents/codex/skills?dir=${encodeURIComponent(dir)}`
+    const skills = await api<Awaited<ReturnType<typeof listCommands>>>('GET', path).catch(() => [])
     return [{ name: 'compact', description: 'Summarise the conversation to free context', source: 'built-in' }, ...skills]
   }
   return agent === 'agy' ? listAgyCommands(String(dir)) : listCommands(String(dir))

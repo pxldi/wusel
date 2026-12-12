@@ -7,6 +7,8 @@ import { AGENT_NAMES } from '../shared/agent-kind.mts'
 import type { AgentInfo } from '../shared/protocol.ts'
 import { agyPath } from './agy-cli.mts'
 import { fetchCodexModels } from './codex-app-server.mts'
+import { codexProfileEnv } from './codex-profiles.mts'
+import type { CodexProfile } from '../shared/codex-profiles.mts'
 
 /** `agy models` prints "slug<TAB>name" per line, after a "Fetching…" line. */
 export function parseModels(out: string): { id: string; name: string }[] {
@@ -30,15 +32,17 @@ async function agyModels(bin: string): Promise<{ id: string; name: string }[]> {
   return list
 }
 
-let codexCache: { at: number; models: Promise<AgentInfo['models']> } | null = null
+const codexCache = new Map<string | null, { at: number; models: Promise<AgentInfo['models']> }>()
 
-export function codexModels(): Promise<AgentInfo['models']> {
-  if (codexCache && Date.now() - codexCache.at < 60_000) return codexCache.models
-  const models = fetchCodexModels().catch(() => {
-    codexCache = null
+export function codexModels(profile?: CodexProfile): Promise<AgentInfo['models']> {
+  const home = profile?.home ?? null
+  const cached = codexCache.get(home)
+  if (cached && Date.now() - cached.at < 60_000) return cached.models
+  const models = fetchCodexModels(codexProfileEnv(process.env, home)).catch(() => {
+    codexCache.delete(home)
     return []
   })
-  codexCache = { at: Date.now(), models }
+  codexCache.set(home, { at: Date.now(), models })
   return models
 }
 

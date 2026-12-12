@@ -140,8 +140,7 @@ export function usageReport(r: ReportInput): UsageReport {
   })
   const agy = r.list.find((u) => u.account.provider === 'agy')
   if (agy || r.agyInstalled) out.push(accountOf(agy?.account.name || AGY_NAME, 'antigravity', agy, r.now))
-  const codex = r.list.find((u) => u.account.provider === 'codex')
-  if (codex) out.push(accountOf(codex.account.name, 'codex', codex, r.now))
+  for (const codex of r.list.filter((u) => u.account.provider === 'codex')) out.push(accountOf(codex.account.name, 'codex', codex, r.now))
   const best = r.best ? r.accounts.find((a) => a.id === r.best!.id) : undefined
   const why =
     best && r.best

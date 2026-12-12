@@ -162,3 +162,11 @@ test('a start is remembered for the ticket, its epic and its project', () => {
   })
   assert.deepEqual(rememberDir({}, 'PROJ-3', null, '/r/a'), { 'PROJ-3': '/r/a', 'project:PROJ': '/r/a' })
 })
+
+test('the selected Codex profile travels with Codex starts only', () => {
+  const scoped = form({ agent: 'codex', codexProfile: 'team', codexModel: 'gpt-test', codexEffort: 'high' })
+  assert.deepEqual(startRequest(scoped).req, { dir: '/r/app', agent: 'codex', codexProfile: 'team', model: 'gpt-test', effort: 'high' })
+  assert.equal(startRequest({ ...scoped, agent: 'claude' }).req.codexProfile, undefined)
+  assert.equal(startRequest({ ...scoped, codexProfile: undefined }).req.codexProfile, undefined)
+  assert.equal(lastOf(scoped, { model: 'opus', effort: 'medium' }, null).codexProfile, 'team')
+})

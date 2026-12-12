@@ -20,7 +20,7 @@ import { Badge, BadgeBone, Bone, Btn, Command, errText, ErrorText, Head, Row, Ro
 import { remember, remembered } from '../setup/memo'
 import { AccountsList, AgentsBody, ProjectsBody, RESTART_DAEMON, SessionsBody, preloadAgents, useAccountsEditor, useAgentChecks, useFadeIn } from '../setup/step-bodies'
 import { openSetup } from '../setup/store'
-import { closeSettings, type SectionId, useSettingsOpen } from './store'
+import { closeSettings, openSettings, type SectionId, useSettingsOpen } from './store'
 import { Board, General, Notifications, Sessions, type SettingsProps, Sidebar } from './look'
 import { Group, Item, PrefSeg, Switch } from './ui'
 import { SessionToolSettings } from './session-tools'
@@ -31,6 +31,7 @@ import { Shortcuts } from './keys'
 import { ForgeSettings } from './forge'
 import { WebApps } from './webapps'
 import { ProjectList } from './projects'
+import { CodexProfiles } from './codex-profiles'
 import { BrandIcon, Wordmark } from '@/components/Brand'
 import { TAGLINE } from '../../../../shared/brand.mts'
 
@@ -73,8 +74,8 @@ const SETUP: Section[] = [
     id: 'accounts',
     label: 'Accounts',
     Icon: Users,
-    title: 'Claude Code accounts',
-    text: 'Each login lives in its own config dir. Name the ones sessions may run on; LARP picks the one last used in a repo.'
+    title: 'Accounts',
+    text: 'Manage the logins available to Claude Code and Codex sessions.'
   },
   {
     id: 'projects',
@@ -332,7 +333,10 @@ function Agents() {
       </Group>
       {codex?.installed && (
         <Group title="New Codex sessions">
-          <Item label="Model and effort" text="Defaults for new sessions. A session can choose its own from the composer.">
+          <Item label="Codex profiles" text="Add another Codex login and choose it when starting a session.">
+            <Btn onClick={() => openSettings('accounts')}>Manage profiles</Btn>
+          </Item>
+          <Item label="Model and effort" text="Defaults for the main Codex login. Named profiles use their own Codex defaults. Any session can choose a model from its composer.">
             {cfg ? <CodexModelMenu models={codex.models} model={cfg.codex?.model ?? null} effort={cfg.codex?.effort ?? null}
               onPick={(model, effort) => change({ codex: { model, effort, compactAt: cfg.codex?.compactAt ?? null } })} /> : <MenuBone />}
           </Item>
@@ -454,6 +458,7 @@ function Accounts() {
   const ed = useAccountsEditor()
   return (
     <>
+      <h3 className="mb-2 text-[12px] font-medium text-fg-3">Claude Code accounts</h3>
       <AccountsList ed={ed} />
       <div className="mt-4 flex items-center gap-2 border-t border-line pt-4">
         {/* Keyed: the other line fades in when the list turns dirty or is saved. */}
@@ -471,6 +476,7 @@ function Accounts() {
           </Btn>
         </div>
       </div>
+      <CodexProfiles />
     </>
   )
 }

@@ -3,7 +3,7 @@
 // itself while a session runs; LARP only reads the file (renewing would rotate the refresh token under
 // Claude Code's feet), so an account whose token ran out shows "Sign-in expired" until a session renews it.
 // The token goes to api.anthropic.com and nowhere else: not into logs, errors or the cache file.
-// Antigravity and Codex quotas come from the daemon and follow the configured Claude accounts.
+// Antigravity and each Codex profile have their own quota meters from the daemon.
 // Every answer is also kept as a reading per limit, so each limit carries a forecast (shared/usage-forecast.mts).
 import { join } from 'node:path'
 import { type Account, type AccountUsage, expandHome, mapUsage } from '../../shared/accounts.mts'
@@ -25,7 +25,7 @@ export interface UsageDeps {
   now?: () => number
   /** The current Antigravity and Codex plan meters; null when there is no applicable login. */
   agy?: () => Promise<AccountUsage | null>
-  codex?: () => Promise<AccountUsage | null>
+  codex?: () => Promise<AccountUsage[] | AccountUsage | null>
 }
 
 const OWN_LOGINS = ['agy', 'codex'] as const
@@ -42,7 +42,7 @@ export class UsagePoller {
   /** No request for this account before then (after a 429). */
   private notBefore = new Map<string, number>()
   private running: Promise<AccountUsage[]> | null = null
-  private own = new Map<OwnLogin, AccountUsage>()
+  private own = new Map<OwnLogin, AccountUsage[]>()
   private ownAt = new Map<OwnLogin, number>()
   /** Readings per limit (seriesKey), oldest first. */
   private series = new Map<string, UsageSample[]>()
@@ -105,7 +105,8 @@ export class UsagePoller {
     for (const u of cached) {
       const provider = u?.account?.provider
       if (provider === 'agy' || provider === 'codex') {
-        if (!this.own.has(provider)) this.own.set(provider, u)
+        const meters = this.own.get(provider) ?? []
+        if (!meters.some((meter) => meter.account.id === u.account.id)) this.own.set(provider, [...meters, u])
       } else if (u?.account?.id && !this.byId.has(u.account.id)) this.byId.set(u.account.id, u)
     }
   }
@@ -138,7 +139,7 @@ export class UsagePoller {
       this.ownAt.set(agent, now)
       // A failed ask keeps the last reading. A successful answer with no quota removes the meter.
       const next = await meter().catch(() => this.own.get(agent) ?? null)
-      if (next) this.own.set(agent, next)
+      if (next) this.own.set(agent, Array.isArray(next) ? next : [next])
       else this.own.delete(agent)
     }))
     for (const u of [...this.byId.values(), ...this.ownMeters()]) this.record(u)

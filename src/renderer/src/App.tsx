@@ -1,3 +1,4 @@
+import { codexShellCommand, codexShellPlatform } from '@/lib/codex-shell.mts'
 import {
   Archive,
   ArchiveRestore,
@@ -943,6 +944,13 @@ export function App() {
           ) : (
             <ContextMenuItem onSelect={() => actions.resume(s.id)}>
               <Play /> Resume
+            </ContextMenuItem>
+          )}
+          {s.agent === 'codex' && !s.running && !s.parent && s.kind !== 'helper' && s.agentId && (
+            <ContextMenuItem onSelect={() => window.larp.copy(codexShellCommand(s.codexProfile, codexShellPlatform(navigator.platform), {
+              thread: s.agentId!, dir: s.dir
+            }))}>
+              <Copy /> Copy Codex resume command
             </ContextMenuItem>
           )}
           <ContextMenuItem onSelect={() => setTimeout(() => setRenaming(s), 0)}>

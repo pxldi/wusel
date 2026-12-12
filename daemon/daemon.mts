@@ -15,6 +15,8 @@ import { baseDirs, configDir, defaultClaude, expandHome, isPipe } from '../share
 import { agentInfo, agyUsage, codexModels } from './agent-info.mts'
 import { fetchCodexSkills } from './codex-app-server.mts'
 import { codexAccountStatus, codexUsage } from './codex-account.mts'
+import { assertCodexSessionHome, codexProfileEnv, parseCodexProfiles, validateCodexProfileHomes } from './codex-profiles.mts'
+import { DEFAULT_CODEX_PROFILE, type CodexProfile } from '../shared/codex-profiles.mts'
 import { search } from './search.mts'
 import { follow } from './transcript.mts'
 import { QuestMcp } from './quest-mcp.mts'
@@ -88,6 +90,7 @@ interface Config {
   review?: unknown
   /** Auto model choice (shared/model-choice.mts ModelChoiceConfig): tier table, Auto for helpers, escalation cards. */
   codex?: Partial<CodexDefaults>
+  codexProfiles?: unknown
   modelChoice?: unknown
 }
 
@@ -121,6 +124,22 @@ async function accounts(): Promise<ReturnType<typeof parseAccounts>> {
   }
 }
 
+async function codexProfiles(c: Config): Promise<CodexProfile[]> {
+  try {
+    return await validateCodexProfileHomes(parseCodexProfiles(c.codexProfiles))
+  } catch (e) {
+    console.error(`larp: config.json codexProfiles: ${(e as Error).message}`)
+    return parseCodexProfiles(undefined)
+  }
+}
+
+async function codexProfile(id: string): Promise<CodexProfile> {
+  if (id === DEFAULT_CODEX_PROFILE.id) return { ...DEFAULT_CODEX_PROFILE }
+  const profile = (await codexProfiles(await config())).find((p) => p.id === id)
+  if (!profile) throw new Error(`No Codex profile called "${id}"`)
+  return profile
+}
+
 const agyModelOf = (c: Config): string | null => (typeof c.agyModel === 'string' && /^[\w[\].-]+$/.test(c.agyModel) ? c.agyModel : null)
 const codexDefaultsOf = (c: Config): CodexDefaults => {
   const x = c.codex ?? {}
@@ -139,6 +158,7 @@ const configView = async (c: Config): Promise<DaemonConfig> => ({
   effort: c.effort ?? 'medium',
   agyModel: agyModelOf(c),
   codex: codexDefaultsOf(c),
+  codexProfiles: await codexProfiles(c),
   accounts: await accounts(),
   ...parseHelperConfig(c as Record<string, unknown>),
   autoTitles: c.autoTitles !== false,
@@ -221,6 +241,7 @@ export async function runDaemon(): Promise<void> {
       effort: cfg.effort ?? 'medium',
       agyModel: agyModelOf(cfg),
       codex: codexDefaultsOf(cfg),
+      codexProfile,
       accounts,
       agy: cfg.agy,
       agyArgs: Array.isArray(cfg.agyArgs) ? cfg.agyArgs.map(String) : [],
@@ -448,6 +469,13 @@ export async function runDaemon(): Promise<void> {
               return send(res, 400, { error: (e as Error).message })
             }
           }
+          if ('codexProfiles' in b) {
+            try {
+              next.codexProfiles = (await validateCodexProfileHomes(parseCodexProfiles(b.codexProfiles))).slice(1)
+            } catch (e) {
+              return send(res, 400, { error: (e as Error).message })
+            }
+          }
           if ('agyModel' in b) {
             if (b.agyModel !== null && (typeof b.agyModel !== 'string' || !/^[\w[\].-]+$/.test(b.agyModel)))
               return send(res, 400, { error: 'agyModel: a slug from `agy models`, or null' })
@@ -563,8 +591,20 @@ export async function runDaemon(): Promise<void> {
       if (parts[0] === 'search' && req.method === 'GET')
         return send(res, 200, await search(sessions.list(), url.searchParams.get('q') ?? '', (s) => sessions.cli(s)))
       if (parts[0] === 'agents' && parts[1] === 'codex' && parts[2] === 'usage' && req.method === 'GET') return send(res, 200, await codexUsage())
-      if (parts[0] === 'agents' && parts[1] === 'codex' && parts[2] === 'account' && req.method === 'GET')
-        return send(res, 200, await codexAccountStatus(url.searchParams.get('fresh') === '1'))
+      if (parts[0] === 'agents' && parts[1] === 'codex' && req.method === 'GET') {
+        if (parts[2] === 'quotas') {
+          const meters = await Promise.all((await codexProfiles(await config())).map((profile) => codexUsage(profile)))
+          return send(res, 200, meters.filter((meter) => meter != null))
+        }
+        if (parts[2] === 'account' || parts[2] === 'models') {
+          try {
+            const profile = await codexProfile(url.searchParams.get('profile') ?? DEFAULT_CODEX_PROFILE.id)
+            return send(res, 200, parts[2] === 'models' ? await codexModels(profile) : await codexAccountStatus(url.searchParams.get('fresh') === '1', profile))
+          } catch (e) {
+            return send(res, 400, { error: (e as Error).message })
+          }
+        }
+      }
       if (parts[0] === 'agents' && parts[1] === 'codex' && parts[2] === 'skills' && req.method === 'GET') {
         const dir = url.searchParams.get('dir')
         return send(res, 200, dir && isAbsolute(dir) ? await fetchCodexSkills(dir).catch(() => []) : [])
@@ -794,10 +834,21 @@ export async function runDaemon(): Promise<void> {
           return send(res, 400, { error: 'approval id and decision are required' })
         return sessions.approveCodex(s, b.id, b.decision) ? send(res, 200, {}) : send(res, 409, { error: 'that approval is no longer waiting' })
       }
+      if (parts[2] === 'codex-skills' && req.method === 'GET') {
+        if (s.agent !== 'codex') return send(res, 400, { error: 'that session does not run Codex' })
+        await assertCodexSessionHome(s.codexProfile)
+        return send(res, 200, await fetchCodexSkills(s.dir, codexProfileEnv(process.env, s.codexProfile?.home)).catch(() => []))
+      }
+      if (parts[2] === 'codex-models' && req.method === 'GET') {
+        if (s.agent !== 'codex') return send(res, 400, { error: 'that session does not run Codex' })
+        await assertCodexSessionHome(s.codexProfile)
+        return send(res, 200, await codexModels(s.codexProfile))
+      }
       if (parts[2] === 'codex-model' && req.method === 'PATCH') {
         if (s.agent !== 'codex') return send(res, 400, { error: 'that session does not run Codex' })
         const b = await body(req)
-        const model = (await codexModels()).find((entry) => entry.id === b.model)
+        await assertCodexSessionHome(s.codexProfile)
+        const model = (await codexModels(s.codexProfile)).find((entry) => entry.id === b.model)
         if (!model || (b.effort != null && !model.efforts?.some((effort) => effort === b.effort)))
           return send(res, 400, { error: 'model or reasoning effort is unavailable' })
         sessions.setCodexModel(s, model.id, model.name, typeof b.effort === 'string' ? b.effort : model.defaultEffort ?? null)

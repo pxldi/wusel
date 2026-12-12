@@ -97,8 +97,7 @@ Sending a message while Codex works adds it to the current turn. Use **Queue for
 the current turn finish first. Messages sent while an approval is pending wait in the queue.
 
 Settings → Agents shows sign-in status and configures model, reasoning effort, Auto tiers and automatic
-compaction. **Approve for me** sends eligible requests to Codex's automatic reviewer for new and
-reconnected top-level sessions. Add a named Codex profile there to use a separate `CODEX_HOME` and choose it in New Session.
+compaction. **Approve for me** sends eligible requests to Codex's automatic reviewer from the next turn in a top-level session. Add a named Codex profile there to use a separate `CODEX_HOME` and choose it in New Session.
 Sessions keep their chosen profile when resumed. Codex helpers inherit their lead's profile and use
 LARP's gate checks before running shell commands. Native Codex subagents appear in Background tasks
 with their own transcript and **Message** and **Stop** actions while they work. That panel also lists

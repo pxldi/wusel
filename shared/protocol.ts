@@ -69,6 +69,16 @@ import type { Question } from './clarify.mts'
 /** working: Claude is busy. attention: it needs me (permission, question). waiting: turn done, my move. */
 export type Status = 'new' | 'working' | 'attention' | 'waiting'
 
+export type CodexDecision = 'accept' | 'decline'
+
+export interface CodexApproval {
+  id: string
+  title: string
+  detail: string
+  cwd: string | null
+  reason: string | null
+}
+
 export interface Session {
   id: string
   /** Free label, e.g. a ticket key; several sessions may share one. */
@@ -118,6 +128,8 @@ export interface Session {
     options?: string[] | null
     multi?: boolean
   } | null
+  /** A pending approval from the connected Codex App Server. */
+  codexApproval?: CodexApproval | null
   /** Put away: not in the main list (stopped when archived). */
   archived?: boolean
   /** When it was archived; cleared when it is unarchived. A topic group shows it as done for a while (shared/groups.mts). */
@@ -368,7 +380,7 @@ export type TranscriptItem =
    * becomes a prompt (the oldest first), `remove` when one is handed over mid-turn, `popAll` when they all go back
    * into its input line for editing.
    */
-  | { k: 'queue'; id: string; at: string; op: 'enqueue' | 'dequeue' | 'remove' | 'popAll'; text?: string }
+  | { k: 'queue'; id: string; at: string; op: 'enqueue' | 'dequeue' | 'remove' | 'popAll'; text?: string; images?: string[] }
   | { k: 'assistant'; id: string; at: string; text: string; model?: string }
   | { k: 'tool'; id: string; at: string; name: string; tool: string; summary: string; args: Record<string, unknown> }
   /**
@@ -479,7 +491,7 @@ export interface AgentInfo {
   /** The executable is there. */
   installed: boolean
   /** Models to pick at start: id as the CLI takes it, name to show. Empty: the CLI's own choice only. */
-  models: { id: string; name: string }[]
+  models: { id: string; name: string; efforts?: string[]; defaultEffort?: string; isDefault?: boolean }[]
 }
 
 export type ClientFrame = { t: 'in'; d: string } | { t: 'resize'; cols: number; rows: number }

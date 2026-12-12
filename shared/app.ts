@@ -2,7 +2,7 @@
 import type { Daily } from './daily.mts'
 import type { AccountUsage } from './accounts.mts'
 import type { NoFolder } from './setup.ts'
-import type { AccountChoice, AgentInfo, CheckResult, DaemonConfig, DaemonEvent, HelperFacts, SearchHit, Session, StartRequest, TranscriptItem, UndoStep, VoiceCheck } from './protocol.ts'
+import type { AccountChoice, AgentInfo, CheckResult, CodexDecision, DaemonConfig, DaemonEvent, HelperFacts, SearchHit, Session, StartRequest, TranscriptItem, UndoStep, VoiceCheck } from './protocol.ts'
 import type { Project, ProjectColor, ProjectPatch } from './projects.mts'
 import type { Result } from './session-tools.mts'
 
@@ -90,8 +90,12 @@ export interface AgentApi {
    * daemon did not know the session, and only its stale entry went.
    */
   remove(id: string, worktree?: boolean): Promise<boolean>
-  /** Send a message to a running session (no pane needed). */
-  say(id: string, text: string): Promise<void>
+  /** Send a message to a running session (no pane needed). SDK sessions also accept image paths. */
+  say(id: string, text: string, images?: string[]): Promise<void>
+  /** Interrupt the current SDK turn and keep the session open. */
+  interrupt(id: string): Promise<void>
+  approveCodex(id: string, approval: string, decision: CodexDecision): Promise<void>
+  setCodexModel(id: string, model: string, effort: string | null): Promise<Session>
   /** Open Claude Code's /permissions on its "Recently blocked" tab; false when it could not (a prompt or a turn is up). */
   reviewBlocks(id: string): Promise<{ open: boolean; empty: boolean }>
   /**

@@ -4,7 +4,7 @@
 // Pure, so the record shapes can be tested without a renderer.
 import type { TranscriptItem } from './protocol.ts'
 
-export type Waiting = { id: string; at: string; text: string }
+export type Waiting = { id: string; at: string; text: string; images?: string[] }
 
 /** Messages Claude Code puts in by itself (notifications, reminders, peers): not typed by me. */
 const NOTICE = /^<(task-notification|scheduled-task|ci-monitor-event|system-reminder|cross-session-message|relay|project_claude_message|command-name|local-command|bash-)/
@@ -15,21 +15,22 @@ const typed = (text: string): boolean => !!text.trim() && !NOTICE.test(text.trim
 /** The messages in Claude Code's queue right now, oldest first, as the transcript tells it. */
 export function waiting(items: TranscriptItem[]): Waiting[] {
   let q: Waiting[] = []
-  for (const it of items) {
+  for (const [index, it] of items.entries()) {
     if (it.k === 'queue') {
-      if (it.op === 'enqueue') q.push({ id: it.id, at: it.at, text: it.text ?? '' })
+      if (it.op === 'enqueue') q.push({ id: it.id, at: it.at, text: it.text ?? '', ...(it.images?.length ? { images: it.images } : {}) })
       else if (it.op === 'dequeue') q.shift()
       else if (it.op === 'popAll') q = []
       else {
         const i = it.text == null ? 0 : q.findIndex((x) => x.text === it.text)
         if (i >= 0) q.splice(i, 1)
       }
-    } else if (it.k === 'user' && !it.queued && typed(it.text) && !INTERRUPT.test(it.text)) {
-      // A prompt begins a turn only once the queue before it was emptied; whatever is left (a crashed run) is stale.
-      q = []
+    } else if (it.k === 'user' && !it.queued && (typed(it.text) || it.images?.length) && !INTERRUPT.test(it.text)) {
+      // A dequeued prompt leaves any later messages in the queue. An independent prompt starts a fresh queue.
+      const previous = items[index - 1]
+      if (previous?.k !== 'queue' || previous.op !== 'dequeue') q = []
     }
   }
-  return q.filter((x) => typed(x.text))
+  return q.filter((x) => typed(x.text) || x.images?.length)
 }
 
 /** How long a message can sit in the transcript's queue while the session is idle before it counts as stale. */

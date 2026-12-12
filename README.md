@@ -87,7 +87,14 @@ board is set up) and Office; an install from before keeps every entry it showed.
 
 ![The office](docs/screenshots/office.png)
 
-**Antigravity CLI as a second agent.** When `agy` is installed, New Session asks which agent to run.
+**Codex sessions.** Pick **Codex** in New Session or run `larp new [dir] --agent codex`. Sign in first
+with `codex login` on the machine that runs the LARP daemon. Codex uses the App Server for chat, tool
+activity, and conversation history. Paste or drop images into the chat to attach them. **Stop** interrupts the
+active turn and keeps the conversation open. Choose the model and reasoning effort in New Session or the chat
+composer. Edits link to the Changes panel. Top-level sessions use workspace-write permissions in their selected
+folder. Codex requests command, file, and supported MCP approvals in LARP's chat when needed.
+
+**Antigravity CLI.** When `agy` is installed, New Session asks which agent to run.
 An agy session gets the same chat, prompt cards, live task list, status dot, ticket worktrees, helpers
 under a lead, and resume after a daemon restart. LARP gives each agy process its status line and
 notifications through `--settings`, and its hooks and the LARP MCP server through a folder of its own

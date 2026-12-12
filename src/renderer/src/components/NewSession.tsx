@@ -15,8 +15,8 @@ import { type Account, startDefaults } from '../../../../shared/accounts.mts'
 import type { AccountChoice, DaemonConfig } from '../../../../shared/protocol'
 import { base, branchFor, home } from '@/lib/session'
 import { ModelMenu } from './ComposerMenus'
-import { AgyModelMenu, Unsupported, useAgents } from './AgentBits'
-import { AGENT_NAMES, type AgentKind } from '../../../../shared/agent-kind.mts'
+import { AgentMark, AgyModelMenu, CodexModelMenu, Unsupported, useAgents } from './AgentBits'
+import { AGENT_KINDS, AGENT_NAMES, type AgentKind } from '../../../../shared/agent-kind.mts'
 import { useBoards } from '../board/store'
 import { KEY } from '../../../../shared/keys.mts'
 import { AUTO_MODEL } from '../../../../shared/model-choice.mts'
@@ -76,6 +76,8 @@ export function NewSession({
   const [own, setOwn] = useState(true)
   const [agent, setAgent] = useState<AgentKind>('claude')
   const [agyModel, setAgyModel] = useState<string | null>(null)
+  const [codexModel, setCodexModel] = useState<string | null>(null)
+  const [codexEffort, setCodexEffort] = useState<string | null>(null)
   const [model, setModel] = useState('opus')
   const [effort, setEffort] = useState('medium')
   /** The daemon config: the defaults Settings edits, per account and for Antigravity. */
@@ -128,6 +130,8 @@ export function NewSession({
     setPicked(null)
     setBusy(false)
     setAgent(last.agent ?? 'claude')
+    setCodexModel(last.codexModel ?? null)
+    setCodexEffort(last.codexEffort ?? null)
     setModelByHand(false)
     setAgyByHand(false)
     setPlaceByHand(false)
@@ -224,6 +228,8 @@ export function NewSession({
     model,
     effort,
     agyModel,
+    codexModel,
+    codexEffort,
     account
   })
   const begin = async (f: Form, checked: string | null): Promise<void> => {
@@ -457,24 +463,27 @@ export function NewSession({
             >
               {(close) => (
                 <div className="p-1.5">
-                  {(['claude', 'agy'] as const).map((k) => (
+                  {AGENT_KINDS.map((k) => (
                     <Item
                       key={k}
                       on={k === agent}
                       disabled={!installed(k)}
                       onClick={() => (setAgent(k), close())}
                     >
+                      <AgentMark agent={k} />
                       <span className="min-w-0 flex-1">
                         <span className="block font-medium">{AGENT_NAMES[k]}</span>
                         <span className="block text-[11.5px] text-fg-3">
-                          {!installed(k) ? 'Not installed' : k === 'claude' ? 'Every LARP feature' : 'Model fixed at start, own login'}
+                          {!installed(k) ? 'Not installed' : k === 'claude' ? 'Every LARP feature' : k === 'codex' ? 'Uses your Codex login' : 'Model fixed at start, own login'}
                         </span>
                       </span>
                     </Item>
                   ))}
-                  <div className="mx-1 mt-1.5 border-t border-line px-1.5 pt-2.5 pb-1 [&_li]:text-[11.5px] [&_li]:text-fg-3">
-                    <Unsupported agent="agy" />
-                  </div>
+                  {agent !== 'claude' && (
+                    <div className="mx-1 mt-1.5 border-t border-line px-1.5 pt-2.5 pb-1 [&_li]:text-[11.5px] [&_li]:text-fg-3">
+                      <Unsupported agent={agent} />
+                    </div>
+                  )}
                 </div>
               )}
             </Menu>
@@ -484,7 +493,7 @@ export function NewSession({
               icon={<UserRound size={13} className="shrink-0 text-fg-3" />}
               value={claude ? accountName : 'Own login'}
               disabled={
-                !claude ? `${AGENT_NAMES.agy} runs on its own login` : accounts.length < 2 ? `Only one ${AGENT_NAMES.claude} account is set up` : null
+                !claude ? `${AGENT_NAMES[agent]} runs on its own login` : accounts.length < 2 ? `Only one ${AGENT_NAMES.claude} account is set up` : null
               }
               onClosed={refocus}
               width={280}
@@ -523,11 +532,19 @@ export function NewSession({
                     chip
                     onClosed={refocus}
                   />
-                ) : (
+                ) : agent === 'agy' ? (
                   <AgyModelMenu
                     models={agents.find((a) => a.kind === 'agy')?.models ?? []}
                     model={agyModel}
                     onModel={(m) => (setAgyModel(m), setAgyByHand(true))}
+                    onClosed={refocus}
+                  />
+                ) : (
+                  <CodexModelMenu
+                    models={agents.find((a) => a.kind === 'codex')?.models ?? []}
+                    model={codexModel}
+                    effort={codexEffort}
+                    onPick={(next, level) => { setCodexModel(next); setCodexEffort(level) }}
                     onClosed={refocus}
                   />
                 )}

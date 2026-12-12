@@ -2,6 +2,7 @@
 import { request } from 'node:http'
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
+import { isAgentKind } from '../shared/agent-kind.mts'
 import { daemonWs } from '../shared/ipc.mts'
 import type { DaemonEvent, Session } from '../shared/protocol.ts'
 import { backgroundOf, waitsOn, withBackground, waitsOnText } from '../shared/held.mts'
@@ -166,13 +167,15 @@ async function main(): Promise<void> {
     case 'daemon':
       return runDaemon()
     case 'new': {
+      const agent = flag('agent')
+      if (agent !== undefined && !isAgentKind(agent)) throw new Error('--agent must be claude, agy or codex')
       const key = flag('key')
       const prompt = flag('prompt')
       const account = flag('account')
       const name = flag('name')
       const dir = rest[0] ?? process.cwd()
       const { columns: cols, rows } = process.stdout
-      const s = await api<Session>('POST', '/sessions', { dir, key, prompt, account, name, cols, rows })
+      const s = await api<Session>('POST', '/sessions', { dir, key, prompt, account, name, agent, cols, rows })
       return attach(s.id)
     }
     case 'attach':
@@ -214,10 +217,10 @@ async function main(): Promise<void> {
       console.log(`larp — LARP, Live Agent Runtime Panel: agent sessions that keep running
 
   larp [ls] [--project NAME]         list sessions (NAME "other": the ones in no project)
-  larp new [dir] [--key K] [--prompt P] [--account A] [--name N]
+  larp new [dir] [--key K] [--prompt P] [--account A] [--name N] [--agent claude|agy|codex]
                                       start one and attach
   larp attach <key|id>               attach (resumes a stopped one); Ctrl+] detaches
-  larp kill <key|id>                 stop the claude process (resumable)
+  larp kill <key|id>                 stop the agent (resumable)
   larp rm <key|id>                   forget a session
   larp project [ls]                  list projects with their folders
   larp project add NAME [FOLDER…]    make a project

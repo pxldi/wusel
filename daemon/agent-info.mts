@@ -6,6 +6,7 @@ import { type AccountUsage, mapAgyUsage } from '../shared/accounts.mts'
 import { AGENT_NAMES } from '../shared/agent-kind.mts'
 import type { AgentInfo } from '../shared/protocol.ts'
 import { agyPath } from './agy-cli.mts'
+import { fetchCodexModels } from './codex-app-server.mts'
 
 /** `agy models` prints "slug<TAB>name" per line, after a "Fetching…" line. */
 export function parseModels(out: string): { id: string; name: string }[] {
@@ -29,12 +30,26 @@ async function agyModels(bin: string): Promise<{ id: string; name: string }[]> {
   return list
 }
 
-export async function agentInfo(agy?: string): Promise<AgentInfo[]> {
+let codexCache: { at: number; models: Promise<AgentInfo['models']> } | null = null
+
+export function codexModels(): Promise<AgentInfo['models']> {
+  if (codexCache && Date.now() - codexCache.at < 60_000) return codexCache.models
+  const models = fetchCodexModels().catch(() => {
+    codexCache = null
+    return []
+  })
+  codexCache = { at: Date.now(), models }
+  return models
+}
+
+export async function agentInfo(agy?: string, includeCodex = true): Promise<AgentInfo[]> {
   const bin = agyPath({ agy })
   const installed = existsSync(bin)
+  const [codex, antigravity] = await Promise.all([includeCodex ? codexModels() : [], installed ? agyModels(bin) : []])
   return [
     { kind: 'claude', name: AGENT_NAMES.claude, installed: true, models: [] },
-    { kind: 'agy', name: AGENT_NAMES.agy, installed, models: installed ? await agyModels(bin) : [] }
+    { kind: 'codex', name: AGENT_NAMES.codex, installed: true, models: codex },
+    { kind: 'agy', name: AGENT_NAMES.agy, installed, models: antigravity }
   ]
 }
 

@@ -385,7 +385,13 @@ ipcMain.handle('manager-soul-open', async () => {
   if (err) throw new Error(err)
 })
 ipcMain.handle('proposal-run', (_e, id: string) => api('POST', `/manager/proposals/${encodeURIComponent(id)}/run`))
-ipcMain.handle('say', (_e, id: string, text: string) => api('POST', `/sessions/${encodeURIComponent(id)}/send`, { text }))
+ipcMain.handle('say', (_e, id: string, text: string, images?: string[]) =>
+  api('POST', `/sessions/${encodeURIComponent(id)}/send`, { text, images }))
+ipcMain.handle('interrupt', (_e, id: string) => api('POST', `/sessions/${encodeURIComponent(id)}/interrupt`))
+ipcMain.handle('codex-approval', (_e, id: string, approval: string, decision: unknown) =>
+  api('POST', `/sessions/${encodeURIComponent(id)}/codex-approval`, { id: approval, decision }))
+ipcMain.handle('codex-model', (_e, id: string, model: string, effort: string | null) =>
+  api('PATCH', `/sessions/${encodeURIComponent(id)}/codex-model`, { model, effort }))
 ipcMain.handle('review-blocks', (_e, id: string) => api('POST', `/sessions/${encodeURIComponent(id)}/review-blocks`, {}))
 ipcMain.handle('voice', (_e, id: string, action: string) => api('POST', `${sid(id)}/voice`, { action }))
 ipcMain.handle('voice-check', (_e, id: string) => api('GET', `${sid(id)}/voice`))

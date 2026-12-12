@@ -1,20 +1,39 @@
-// What the daemon needs from an agent CLI to run a session with it: how to start and resume it, where
+// What the daemon needs from an agent to run a session with it: how to start and resume it, where
 // its transcript is and how to read it, what its status line and hooks say, and how its screen shows a prompt.
-// Claude Code (claude-cli.mts) and Antigravity CLI (agy-cli.mts) fill it in. Named AgentCli because in LARP
-// "provider" is a tracker and "agents" are subagents.
+// Claude Code and Antigravity launch terminal processes. Codex uses the SDK.
 import type { AgentKind } from '../shared/agent-kind.mts'
 import type { HelperMode } from '../shared/helpers.mts'
 import type { AgentCalls } from '../shared/pending.mts'
-import type { Session, Status, TranscriptItem } from '../shared/protocol.ts'
+import type { CodexApproval, CodexDecision, Session, Status, TranscriptItem } from '../shared/protocol.ts'
 import type { ScreenState } from '../shared/screen.mts'
 import type { LineParser } from './transcript.mts'
 
 /** A process to spawn in the session's pty. */
-export interface Launch {
+export interface TerminalLaunch {
   command: string
   args: string[]
   /** Added to the session's clean environment. */
   env: Record<string, string>
+}
+
+/** Session I/O shared by terminal agents and SDK-backed agents. */
+export interface SessionProcess {
+  onData(listener: (text: string) => void): unknown
+  onExit(listener: (event: { exitCode: number; signal?: number }) => void): unknown
+  write(text: string): void
+  resize(cols: number, rows: number): void
+  kill(): void
+  submit?(text: string, images?: string[]): void
+  interrupt?(): void
+  approve?(id: string, decision: CodexDecision): boolean
+}
+
+export type Launch = TerminalLaunch | {
+  open(env: Record<string, string>, events: {
+    state(state: string): void
+    thread(id: string): void
+    approval?(approval: CodexApproval | null): void
+  }): SessionProcess
 }
 
 /** What a status line update says, in LARP's terms. */

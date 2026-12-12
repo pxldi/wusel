@@ -26,6 +26,8 @@ export interface Form {
   effort: string
   /** agy: a slug from `agy models`, null for agy's own default. */
   agyModel: string | null
+  codexModel?: string | null
+  codexEffort?: string | null
   account: string | null
 }
 
@@ -70,9 +72,11 @@ export function startRequest(f: Form): { req: StartRequest; send: { text: string
         { agent: undefined, model: AUTO_MODEL, ...(f.account ? { account: f.account } : {}) }
       : claude
       ? { model: f.model, effort: f.effort, ...(f.account ? { account: f.account } : {}) }
-      : f.agyModel
+      : f.agent === 'agy' && f.agyModel
         ? { model: f.agyModel }
-        : {})
+        : f.agent === 'codex' && f.codexModel
+          ? { model: f.codexModel, effort: f.codexEffort ?? undefined }
+          : {})
   }
   for (const k of Object.keys(req) as (keyof StartRequest)[]) if (req[k] === undefined) delete req[k]
   return { req, send: first.send }
@@ -92,6 +96,8 @@ export interface Last {
   agyModel?: string | null
   /** The daemon config's agyModel when `agyModel` was picked. */
   agyBase?: string | null
+  codexModel?: string | null
+  codexEffort?: string | null
 }
 
 export const LAST_KEY = 'larp.new-session'
@@ -118,7 +124,8 @@ export function lastOf(f: Form, base: { model: string; effort: string }, agyBase
     base,
     account: f.account,
     agyModel: f.agyModel,
-    agyBase
+    agyBase,
+    ...(f.agent === 'codex' ? { codexModel: f.codexModel, codexEffort: f.codexEffort } : {})
   }
 }
 

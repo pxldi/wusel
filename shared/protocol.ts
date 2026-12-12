@@ -71,6 +71,7 @@ import type { Question } from './clarify.mts'
 export type Status = 'new' | 'working' | 'attention' | 'waiting'
 
 export type CodexDecision = 'accept' | 'decline'
+export type CodexChildAction = { type: 'message'; text: string; images: string[] } | { type: 'stop' }
 
 export interface CodexApproval {
   id: string
@@ -133,6 +134,8 @@ export interface Session {
   } | null
   /** A pending approval from the connected Codex App Server. */
   codexApproval?: CodexApproval | null
+  /** Native Codex child turns observed on this session's active App Server connection. */
+  codexChildTurns?: Record<string, string>
   /** Put away: not in the main list (stopped when archived). */
   archived?: boolean
   /** When it was archived; cleared when it is unarchived. A topic group shows it as done for a while (shared/groups.mts). */

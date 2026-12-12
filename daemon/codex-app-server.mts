@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { ThreadOptions, TurnOptions, UserInput } from '@openai/codex-sdk'
-import type { AgentInfo, CodexApproval, CodexDecision, TranscriptItem } from '../shared/protocol.ts'
+import type { AgentInfo, CodexApproval, CodexChildAction, CodexDecision, TranscriptItem } from '../shared/protocol.ts'
 import { APP_ID } from '../shared/brand.mts'
 import { openCodexHelperServer, type CodexHelperGate } from './codex-helper-gate.mts'
 import { CodexSubagents } from './codex-subagents.mts'
@@ -43,6 +43,7 @@ export interface CodexTurn {
 export interface CodexRuntime {
   startThread(options: ThreadOptions): CodexTurn
   resumeThread(id: string, options: ThreadOptions): CodexTurn
+  controlChild?(id: string, turnId: string, action: CodexChildAction): Promise<boolean>
   close?(): void
 }
 export type CodexMcp = { command: string; args: string[]; env: Record<string, string> }
@@ -187,7 +188,7 @@ type TurnResult = { turn: { id: string; status: string; error?: { message: strin
 interface RuntimeHooks {
   role?: Role | null
   gate?: CodexHelperGate
-  subagents?(items: TranscriptItem[], running: number): void
+  subagents?(items: TranscriptItem[], running: number, turns: Record<string, string>): void
 }
 
 export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | null, compactAt?: number | null, hooks: RuntimeHooks = {}): CodexRuntime {
@@ -208,6 +209,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
   const planning = role?.mode === 'plan'
   const approvalPolicy = role?.mode === 'dontAsk' || planning ? 'never' : 'on-request'
   const approvalPrefix = randomUUID()
+  let children: CodexSubagents | undefined
   const make = (resumeId: string | null, settings: ThreadOptions): CodexTurn => {
     let thread: ThreadResult | null = null
     const run = async (input: UserInput[] | null, options: TurnSettings): Promise<{ events: AsyncGenerator<CodexEvent> }> => {
@@ -229,11 +231,25 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
           await verify?.(opened.thread.id)
           thread = opened
           const journal = new CodexSubagents(thread.thread.id)
+          children = journal
           client.events.on('message', (rpc: Request) => {
-            if (rpc.method !== 'item/started' && rpc.method !== 'item/completed') return
+            if (rpc.error) {
+              if (children === journal) {
+                children = undefined
+                hooks.subagents?.([], 0, {})
+              }
+              return
+            }
             const p = rpc.params ?? {}
-            const rows = journal.update(String(p.threadId), p.item, new Date().toISOString())
-            if (rows.length) hooks.subagents?.(rows, journal.running())
+            if (typeof p.threadId !== 'string') return
+            const at = new Date().toISOString()
+            if (rpc.method === 'turn/started' || rpc.method === 'turn/completed') {
+              const rows = journal.turn(p.threadId, p.turn, rpc.method === 'turn/started', at)
+              if (journal.has(p.threadId)) hooks.subagents?.(rows, journal.running(), journal.activeTurns())
+            } else if (rpc.method === 'item/started' || rpc.method === 'item/completed') {
+              const rows = journal.update(p.threadId, p.item, at)
+              if (rows.length) hooks.subagents?.(rows, journal.running(), journal.activeTurns())
+            }
           })
           yield { type: 'thread.started', thread_id: thread.thread.id }
           if (thread.model) yield { type: 'thread.settings', model: thread.model, effort: thread.reasoningEffort ?? null }
@@ -330,9 +346,30 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
     }
     return { runStreamed: run, compact: (options) => run(null, options) }
   }
-  return { startThread: (opts) => make(null, opts), resumeThread: make, close: () => {
-    void ready.then(({ client }) => client.close(), () => {})
-  } }
+  return {
+    startThread: (opts) => make(null, opts),
+    resumeThread: make,
+    async controlChild(threadId, turnId, action) {
+      const { client } = await ready
+      if (children?.activeTurn(threadId) !== turnId) return false
+      if (action.type === 'stop') {
+        await client.request('turn/interrupt', { threadId, turnId })
+      } else {
+        await client.request('turn/steer', {
+          threadId, expectedTurnId: turnId,
+          input: [
+            ...(action.text ? [{ type: 'text', text: action.text, text_elements: [] }] : []),
+            ...action.images.map((path) => ({ type: 'localImage', path }))
+          ]
+        })
+      }
+      return true
+    },
+    close() {
+      children = undefined
+      void ready.then(({ client }) => client.close(), () => {})
+    }
+  }
 }
 
 export async function withCodexAppServer<T>(

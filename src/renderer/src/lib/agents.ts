@@ -46,15 +46,17 @@ export function openAgentTab(session: string, agentId: string): void {
 
 /**
  * Start a message to an agent: a chip in the session's composer says whom it is for, and I type the message
- * under it. Nothing goes out before I send it; the session's Claude passes it on with SendMessage.
+ * under it. The composer sends it directly to the active Codex turn or asks Claude to pass it on.
  */
-export function messageAgent(session: string, info: Pick<AgentInfo, 'agentId' | 'description'>, opts: { showSession?: boolean } = {}): void {
+export function messageAgent(session: string, info: Pick<AgentInfo, 'agentId' | 'description'>, opts: { showSession?: boolean; codexTurn?: string } = {}): void {
   if (opts.showSession) showTab(session)
-  addQuote(session, agentMessageHead(info.agentId, info.description), {
+  const codexChild = opts.codexTurn ? { id: info.agentId, turnId: opts.codexTurn } : undefined
+  addQuote(session, codexChild ? `Codex agent ${info.agentId}` : agentMessageHead(info.agentId, info.description), {
+    codexChild,
     raw: true,
     label: `To ${info.description || 'the agent'}`,
     // One recipient at a time: a second Message click replaces the chip of the first.
-    replace: (q) => !!q.raw && q.text.startsWith('Pass the message below on to the background agent')
+    replace: (q) => !!q.codexChild || (!!q.raw && q.text.startsWith('Pass the message below on to the background agent'))
   })
 }
 

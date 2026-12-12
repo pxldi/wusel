@@ -49,6 +49,7 @@ function agentUpdates(threadId: string, value: Record<string, unknown>): Update[
 export class CodexSubagents {
   private readonly root: string
   private readonly agents = new Map<string, Tracked>()
+  private readonly turns = new Map<string, { id: string; state: AgentState }>()
 
   constructor(root: string) {
     this.root = root
@@ -62,11 +63,40 @@ export class CodexSubagents {
     return [...this.agents.values()].filter(({ row }) => !row.finished).length
   }
 
+  activeTurns(): Record<string, string> {
+    return Object.fromEntries([...this.turns].flatMap(([id, turn]) =>
+      this.has(id) && turn.state === 'running' ? [[id, turn.id]] : []))
+  }
+
+  activeTurn(id: string): string | undefined {
+    const turn = this.turns.get(id)
+    return this.has(id) && turn?.state === 'running' ? turn.id : undefined
+  }
+
+  turn(threadId: string, value: unknown, started: boolean, at: string): TranscriptItem[] {
+    if (threadId === this.root || !isChildId(threadId) || !value || typeof value !== 'object') return []
+    const { id, status } = value as { id?: unknown; status?: unknown }
+    if (!isChildId(id)) return []
+    const previous = this.turns.get(threadId)
+    if (!started && previous?.id !== id) return []
+    // A native child can send its start notification before its parent's spawn receipt.
+    // Its turn grants no access until the receipt establishes the child in this journal.
+    const state = started ? 'running' : status === 'interrupted' ? 'interrupted' : status === 'failed' ? 'errored' : 'completed'
+    this.turns.set(threadId, { id, state })
+    const tracked = this.agents.get(threadId)
+    if (!tracked) return []
+    return this.apply([{ id: threadId, parent: tracked.row.parent ?? this.root, create: false }], at)
+  }
+
   update(threadId: string, value: unknown, at: string): TranscriptItem[] {
     if ((threadId !== this.root && !this.has(threadId)) || !value || typeof value !== 'object') return []
+    return this.apply(agentUpdates(threadId, value as Record<string, unknown>).filter(({ id }) => id !== threadId), at)
+  }
+
+  private apply(updates: Update[], at: string): TranscriptItem[] {
     const out: TranscriptItem[] = []
-    for (const update of agentUpdates(threadId, value as Record<string, unknown>)) {
-      if (update.id === this.root || update.id === threadId) continue
+    for (const update of updates) {
+      if (update.id === this.root) continue
       const tracked = this.agents.get(update.id)
       if (!tracked && !update.create) continue
       const previous = tracked?.row
@@ -74,7 +104,7 @@ export class CodexSubagents {
       // change which agent originally started it.
       const parent = previous ? previous.parent : update.parent === this.root ? null : update.parent
       const description = update.description ?? previous?.description ?? 'Subagent'
-      const state = update.state ?? tracked?.state
+      const state = this.turns.get(update.id)?.state ?? update.state ?? tracked?.state
       const finished = state !== undefined && !active.has(state)
       const stopped = state === 'interrupted' || state === 'shutdown'
       const model = update.model ?? previous?.model ?? null

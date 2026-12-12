@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
-import type { ClientFrame, CodexDefaults, DaemonConfig, DaemonEvent, HeldStart, Session, StartRequest, UndoStep } from '../shared/protocol.ts'
+import type { ClientFrame, CodexChildAction, CodexDefaults, DaemonConfig, DaemonEvent, HeldStart, Session, StartRequest, UndoStep } from '../shared/protocol.ts'
 import { isHeld } from '../shared/clarify.mts'
 import { Sessions, STATE } from './sessions.mts'
 import { SOCKET } from './state.mts'
@@ -857,6 +857,31 @@ export async function runDaemon(): Promise<void> {
       }
       if (parts[2] === 'codex-compact' && req.method === 'POST') {
         return sessions.compactCodex(s) ? send(res, 200, {}) : send(res, 409, { error: 'the Codex session has no idle conversation to compact' })
+      }
+      if (parts[2] === 'codex-child' && req.method === 'POST') {
+        if (req.headers['x-larp-caller'] !== undefined) return send(res, 403, { error: 'controlling a native Codex agent requires the user' })
+        const { id, turnId, action } = await body(req)
+        if (typeof id !== 'string' || typeof turnId !== 'string' || !action || typeof action !== 'object')
+          return send(res, 400, { error: 'agent id, active turn id and action are required' })
+        const input = action as Record<string, unknown>
+        let control: CodexChildAction
+        if (input.type === 'stop') control = { type: 'stop' }
+        else if (input.type === 'message') {
+          const { text, images } = input
+          if (!Array.isArray(images) || !images.every((file): file is string => typeof file === 'string' && isAbsolute(file)))
+            return send(res, 400, { error: 'images must be absolute file paths' })
+          if (typeof text !== 'string' || (!text.trim() && !images.length))
+            return send(res, 400, { error: 'text or an image is required' })
+          const files = await Promise.all(images.map((file) => stat(file).catch(() => null)))
+          if (files.some((file) => !file?.isFile())) return send(res, 400, { error: 'an attached image file is missing' })
+          control = { type: 'message', text, images }
+        } else return send(res, 400, { error: 'action must be message or stop' })
+        try {
+          if (await sessions.controlCodexChild(s, id, turnId, control)) return send(res, 200, {})
+          return send(res, 409, { error: 'that Codex agent turn is no longer active' })
+        } catch (e) {
+          return send(res, 409, { error: (e as Error).message })
+        }
       }
       if (parts[2] === 'interrupt' && req.method === 'POST') {
         return sessions.interrupt(s) ? send(res, 200, {}) : send(res, 409, { error: 'no interruptible session is running' })

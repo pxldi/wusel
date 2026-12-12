@@ -2,7 +2,7 @@
 import type { Daily } from './daily.mts'
 import type { AccountUsage } from './accounts.mts'
 import type { CodexAccountStatus, NoFolder } from './setup.ts'
-import type { AccountChoice, AgentInfo, CheckResult, CodexDecision, DaemonConfig, DaemonEvent, HelperFacts, SearchHit, Session, StartRequest, TranscriptItem, UndoStep, VoiceCheck } from './protocol.ts'
+import type { AccountChoice, AgentInfo, CheckResult, CodexChildAction, CodexDecision, DaemonConfig, DaemonEvent, HelperFacts, SearchHit, Session, StartRequest, TranscriptItem, UndoStep, VoiceCheck } from './protocol.ts'
 import type { Project, ProjectColor, ProjectPatch } from './projects.mts'
 import type { Result } from './session-tools.mts'
 
@@ -99,6 +99,7 @@ export interface AgentApi {
   codexAccount(profile: string, fresh?: boolean): Promise<CodexAccountStatus>
   setCodexModel(id: string, model: string, effort: string | null): Promise<Session>
   compactCodex(id: string): Promise<void>
+  controlCodexChild(session: string, id: string, turnId: string, action: CodexChildAction): Promise<void>
   /** Open Claude Code's /permissions on its "Recently blocked" tab; false when it could not (a prompt or a turn is up). */
   reviewBlocks(id: string): Promise<{ open: boolean; empty: boolean }>
   /**

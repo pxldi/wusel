@@ -6,6 +6,8 @@ const root = '01900000-0000-7000-8000-000000000001'
 const child = '01900000-0000-7000-8000-000000000002'
 const nested = '01900000-0000-7000-8000-000000000003'
 const other = '01900000-0000-7000-8000-000000000004'
+const turn = '01900000-0000-7000-8000-000000000005'
+const nextTurn = '01900000-0000-7000-8000-000000000006'
 const start = '2026-01-01T00:00:00Z'
 const later = '2026-01-01T00:00:10Z'
 const spawn = {
@@ -50,4 +52,30 @@ test('Codex subagent updates stay within the known session tree', () => {
   assert.equal(stopped.parent, child)
   assert.equal(stopped.stopped, true)
   assert.equal(agents.running(), 1)
+})
+
+test('Codex controls expose only the current turn of a known child', () => {
+  const agents = new CodexSubagents(root)
+  agents.turn(root, { id: turn }, true, start)
+  agents.turn(other, { id: turn }, true, start)
+  agents.turn(child, { id: turn }, true, start)
+  assert.deepEqual(agents.activeTurns(), {})
+  assert.equal(agents.activeTurn(child), undefined)
+
+  agents.update(root, spawn, start)
+  assert.deepEqual(agents.activeTurns(), { [child]: turn })
+  assert.equal(agents.activeTurn(other), undefined)
+  assert.equal(agents.activeTurn(root), undefined)
+  assert.equal(agents.activeTurn(child), turn)
+
+  const [stopped] = agents.turn(child, { id: turn, status: 'interrupted' }, false, later)
+  assert.ok(stopped?.k === 'agent' && stopped.finished && stopped.stopped)
+  assert.deepEqual(agents.activeTurns(), {})
+  assert.equal(agents.running(), 0)
+  assert.deepEqual(agents.update(root, spawn, later), [])
+
+  const [resumed] = agents.turn(child, { id: nextTurn }, true, later)
+  assert.ok(resumed?.k === 'agent' && !resumed.finished && !resumed.stopped)
+  assert.deepEqual(agents.turn(child, { id: turn, status: 'completed' }, false, later), [])
+  assert.equal(agents.activeTurn(child), nextTurn)
 })

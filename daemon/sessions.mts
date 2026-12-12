@@ -13,7 +13,7 @@ import type { IBufferLine } from '@xterm/headless'
 import * as pty from 'node-pty'
 import { type Account, EFFORT, expandHome, MODEL, pickAccount, startDefaults } from '../shared/accounts.mts'
 import { type AgentKind, agentOf, isAgentKind } from '../shared/agent-kind.mts'
-import type { CodexDecision, CodexDefaults, DaemonEvent, PullRequest, Session, StartRequest, Status, TranscriptItem, WaitsOn } from '../shared/protocol.ts'
+import type { CodexChildAction, CodexDecision, CodexDefaults, DaemonEvent, PullRequest, Session, StartRequest, Status, TranscriptItem, WaitsOn } from '../shared/protocol.ts'
 import { AUTO_MODEL, CODEX_EFFORT_RE, type ModelPick } from '../shared/model-choice.mts'
 import { notesLine } from '../shared/clarify.mts'
 import { canDeliver, finished, helperNote, REPORT_READ } from '../shared/subsessions.mts'
@@ -399,6 +399,7 @@ export class Sessions {
       s.status = await this.readStatus(s.id)
       if (s.agent === 'codex') {
         s.codexApproval = null
+        delete s.codexChildTurns
         s.ask = null
       }
       // A prompt from before the restart is old news: only the next one can be owed a "your turn".
@@ -1057,9 +1058,10 @@ export class Sessions {
         this.changed(s)
         if (!approval) this.flushOutbox(s)
       },
-      agents: (count) => {
-        if (s.agents !== count) {
+      agents: (count, turns) => {
+        if (s.agents !== count || JSON.stringify(s.codexChildTurns ?? {}) !== JSON.stringify(turns)) {
           s.agents = count
+          s.codexChildTurns = turns
           this.changed(s)
         }
       },
@@ -1102,6 +1104,7 @@ export class Sessions {
       s.ask = null
       if (s.agent === 'codex') {
         s.codexApproval = null
+        delete s.codexChildTurns
         s.agents = 0
       }
       const ours = live.stopping || this.stopping
@@ -1936,6 +1939,10 @@ export class Sessions {
 
   compactCodex(s: Session): boolean {
     return this.live.get(s.id)?.pty.compact?.() ?? false
+  }
+
+  async controlCodexChild(s: Session, id: string, turnId: string, action: CodexChildAction): Promise<boolean> {
+    return await this.live.get(s.id)?.pty.controlChild?.(id, turnId, action) ?? false
   }
 
   interrupt(s: Session): boolean {

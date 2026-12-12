@@ -9,6 +9,7 @@ export interface Quote {
   raw?: boolean
   /** What its chip says instead of the text's first line. */
   label?: string
+  codexChild?: { id: string; turnId: string }
 }
 
 const NONE: Quote[] = []
@@ -49,12 +50,15 @@ const listeners = (m: Map<string, Set<() => void>>, session: string, f: () => vo
   return () => m.get(session)?.delete(f)
 }
 
-export function addQuote(session: string, text: string, opts: { raw?: boolean; label?: string; replace?: (q: Quote) => boolean } = {}): void {
+export function addQuote(session: string, text: string, opts: Pick<Quote, 'raw' | 'label' | 'codexChild'> & { replace?: (q: Quote) => boolean } = {}): void {
   const t = text.trim()
   if (!t) return
   // `replace`: a newer review message takes the place of the one still waiting for the same review.
   const list = opts.replace ? quotesOf(session).filter((q) => !opts.replace!(q)) : quotesOf(session)
-  if (!list.some((q) => q.text === t)) put(session, [...list, { id: crypto.randomUUID(), text: t, ...(opts.raw ? { raw: true } : {}), ...(opts.label ? { label: opts.label } : {}) }])
+  if (!list.some((q) => q.text === t)) {
+    const { replace: _replace, ...fields } = opts
+    put(session, [...list, { id: crypto.randomUUID(), text: t, ...fields }])
+  }
   else if (list !== quotesOf(session)) put(session, list)
   // Focus goes to the composer even for a quote that is there already.
   for (const f of added.get(session) ?? []) f()

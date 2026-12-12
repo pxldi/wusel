@@ -36,7 +36,7 @@ type Notify = Parameters<Extract<Launch, { open: unknown }>['open']>[1]
 type Message = { text: string; images: string[]; queued?: boolean; compact?: boolean }
 type CreateRuntime = (
   env: Record<string, string>, session: Session, role: Role | null,
-  subagents: (items: TranscriptItem[], count: number) => void
+  subagents: (items: TranscriptItem[], count: number, turns: Record<string, string>) => void
 ) => CodexRuntime | Promise<CodexRuntime>
 type PendingApproval = Extract<CodexEvent, { type: 'approval' }>
 
@@ -122,10 +122,10 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     ]
     try {
       if (!thread) {
-        runtime ??= await createRuntime(env, s, role, (items, count) => {
+        runtime ??= await createRuntime(env, s, role, (items, count, turns) => {
           if (exitCode !== null) return
           items.forEach(record)
-          notify.agents?.(count)
+          notify.agents?.(count, turns)
         })
         if (signal.aborted) return
         thread = resumeId ? runtime.resumeThread(resumeId, options) : runtime.startThread(options)
@@ -226,6 +226,9 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     onExit: (listener) => io.on('exit', listener),
     submit,
     interrupt,
+    async controlChild(id, turnId, action) {
+      return exitCode === null && await runtime?.controlChild?.(id, turnId, action) === true
+    },
     compact() {
       if (!s.agentId || active || pending.length || exitCode !== null) return false
       pending.push({ text: '', images: [], compact: true })
@@ -278,7 +281,7 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
   }
 }
 
-export function codexCli(createRuntime: CreateRuntime = (env) => appServerRuntime(env)): AgentCli {
+export function codexCli(createRuntime: CreateRuntime = (env, _session, _role, subagents) => appServerRuntime(env, undefined, undefined, { subagents })): AgentCli {
   const open = (s: Session, model: string | null, effort: string | null, resumeId: string | null, role: Role | null): Launch => {
     const options: ThreadOptions = {
       workingDirectory: s.dir,

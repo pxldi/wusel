@@ -253,6 +253,41 @@ function NavItem({ s, on, pick }: { s: Section; on: boolean; pick: (id: SectionI
 /** A model menu's stand-in while the config or agy's models load: as tall and about as wide as the menu. */
 const MenuBone = () => <span aria-hidden className="skel block h-9 w-[150px] rounded-lg" />
 
+function LocalVoiceSettings() {
+  const [setup, setSetup] = useState<Awaited<ReturnType<typeof window.larp.localVoiceSetup>> | null>(null)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    void window.larp.localVoiceSetup().then(setSetup, (e) => setError(errText(e)))
+  }, [])
+  const change = async (action: 'choose' | 'remove'): Promise<void> => {
+    setPending(true)
+    setError(null)
+    try {
+      setSetup(await window.larp.localVoiceSetup(action))
+      window.dispatchEvent(new Event('voice-settings-changed'))
+    } catch (e) {
+      setError(errText(e))
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Item label="Codex dictation" text={<>
+      {setup?.model
+        ? <span className="block truncate" title={setup.model}>{setup.model.split(/[\\/]/).at(-1)}</span>
+        : 'Requires ffmpeg, whisper-cli and a local Whisper model.'}
+      {setup?.model && setup.reason && <span className="block">{setup.reason}</span>}
+      {error && <ErrorText>{error}</ErrorText>}
+    </>}>
+      <div className="flex items-center gap-1">
+        {setup?.model && <Btn kind="ghost" disabled={pending} onClick={() => void change('remove')}>Remove</Btn>}
+        <Btn disabled={pending || !setup} onClick={() => void change('choose')}>{setup?.model ? 'Change model' : 'Choose model'}</Btn>
+      </div>
+    </Item>
+  )
+}
+
 function Agents() {
   const [cfg, setCfgState] = useState<DaemonConfig | null>(() => remembered<DaemonConfig>('config'))
   const [error, setError] = useState<string | null>(null)
@@ -269,7 +304,10 @@ function Agents() {
   }, [])
   const change = (c: Partial<DaemonConfig> | { accounts: AccountPatch[] } | { modelChoice: unknown }): void => {
     setError(null)
-    void window.larp.setConfig(c as Partial<DaemonConfig>).then(setCfg, (e) => setError(errText(e)))
+    void window.larp.setConfig(c as Partial<DaemonConfig>).then((next) => {
+      setCfg(next)
+      if ('voice' in c) window.dispatchEvent(new Event('voice-settings-changed'))
+    }, (e) => setError(errText(e)))
   }
   /** An account's own model and effort, or none (it follows the default again). */
   const own = (id: string, v: { model: string; effort: string } | null): void => {
@@ -324,12 +362,6 @@ function Agents() {
         <Item label="Automatic titles" text="A session named after its first message gets a short title from Haiku, on the session's account.">
           <Switch label="Automatic titles" on={cfg?.autoTitles !== false} disabled={!cfg} onChange={(autoTitles) => change({ autoTitles })} />
         </Item>
-        <Item
-          label="Voice dictation"
-          text="A mic in the chat composer: Claude Code's voice mode records, the words go into the composer. Needs a claude.ai login and a microphone. Sessions started before you turn it on need a restart."
-        >
-          <Switch label="Voice dictation" on={cfg?.voice === true} disabled={!cfg} onChange={(voice) => change({ voice })} />
-        </Item>
       </Group>
       {codex?.installed && (
         <Group title="New Codex sessions">
@@ -356,6 +388,15 @@ function Agents() {
           </Item>
         </Group>
       )}
+      <Group title="Dictation">
+        <Item
+          label="Voice dictation"
+          text="Puts spoken words into the chat draft. Claude Code uses its own voice mode and a claude.ai login. Earlier Claude Code sessions need a restart."
+        >
+          <Switch label="Voice dictation" on={cfg?.voice === true} disabled={!cfg} onChange={(voice) => change({ voice })} />
+        </Item>
+        {codex?.installed && <LocalVoiceSettings />}
+      </Group>
       <ModelChoiceSettings cfg={cfg} change={change} agy={agy} codex={codex} />
       <SessionToolSettings cfg={cfg} change={change} />
       <HelperSettings cfg={cfg} change={change} />

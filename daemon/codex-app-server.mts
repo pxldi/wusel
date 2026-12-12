@@ -9,6 +9,7 @@ import type { AgentInfo, CodexApproval, CodexBackgroundTerminal, CodexChildActio
 import { APP_ID } from '../shared/brand.mts'
 import { openCodexHelperServer, type CodexHelperGate } from './codex-helper-gate.mts'
 import { CodexBackground } from './codex-background.mts'
+import { CodexUserBackground } from './codex-user-background.mts'
 import { CodexSubagents } from './codex-subagents.mts'
 import type { Role } from './agent-cli.mts'
 
@@ -79,9 +80,9 @@ class AppServer {
   private child: ReturnType<typeof spawn>
   private failure: Error | null = null
 
-  constructor(env: NodeJS.ProcessEnv, args: string[] = []) {
+  constructor(env: NodeJS.ProcessEnv, args: string[] = [], cwd?: string) {
     const cli = join(dirname(require.resolve('@openai/codex/package.json')), 'bin', 'codex.js')
-    this.child = spawn(process.execPath, [cli, 'app-server', '--listen', 'stdio://', ...args], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+    this.child = spawn(process.execPath, [cli, 'app-server', '--listen', 'stdio://', ...args], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
     const reader = createInterface({ input: this.child.stdout!, crlfDelay: Infinity })
     reader.on('line', (line) => {
       let rpc: Request
@@ -441,6 +442,23 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
       void ready.then(({ client }) => client.close(), () => {})
     }
   }
+}
+
+export function codexUserBackground(env: Record<string, string>, cwd: string, publish: (jobs: CodexBackgroundTerminal[]) => void): CodexUserBackground {
+  return new CodexUserBackground(cwd, async () => {
+    // command/exec uses the App Server's startup cwd as its workspace sandbox root.
+    const client = new AppServer(env, [], cwd)
+    const timeout = setTimeout(() => client.close(), 5000)
+    try {
+      await client.initialize()
+      return client
+    } catch (error) {
+      client.close()
+      throw error
+    } finally {
+      clearTimeout(timeout)
+    }
+  }, publish)
 }
 
 export async function withCodexAppServer<T>(

@@ -1061,7 +1061,7 @@ export class Sessions {
       },
       background: (terminals) => {
         s.codexBackground = terminals
-        s.bgCommands = terminals.length
+        s.bgCommands = terminals.filter((terminal) => !terminal.outcome).length
         this.changed(s)
       },
       agents: (count, turns) => {
@@ -1947,6 +1947,12 @@ export class Sessions {
 
   compactCodex(s: Session): boolean {
     return this.live.get(s.id)?.pty.compact?.() ?? false
+  }
+
+  async startCodexBackground(s: Session, command: string): Promise<void> {
+    const pty = this.live.get(s.id)?.pty
+    if (!pty?.startBackground) throw new Error('This Codex session cannot start background commands.')
+    await pty.startBackground(command)
   }
 
   async stopCodexBackground(s: Session, itemId: string, processId: string): Promise<boolean> {

@@ -99,6 +99,7 @@ export interface AgentApi {
   codexAccount(profile: string, fresh?: boolean): Promise<CodexAccountStatus>
   setCodexModel(id: string, model: string, effort: string | null): Promise<Session>
   compactCodex(id: string): Promise<void>
+  startCodexBackground(session: string, command: string): Promise<void>
   stopCodexBackground(session: string, itemId: string, processId: string): Promise<void>
   controlCodexChild(session: string, id: string, turnId: string, action: CodexChildAction): Promise<void>
   /** Open Claude Code's /permissions on its "Recently blocked" tab; false when it could not (a prompt or a turn is up). */

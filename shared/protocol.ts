@@ -77,6 +77,8 @@ export interface CodexBackgroundTerminal {
   command: string
   cwd: string
   seenAt: number
+  /** Explicit LARP commands retain their result while this session runs. */
+  outcome?: { at: number; status: 'ok' | 'failed' | 'stopped'; exit: number | null; text: string }
 }
 
 export type CodexChildAction = { type: 'message'; text: string; images: string[] } | { type: 'stop' }

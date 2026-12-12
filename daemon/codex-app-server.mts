@@ -218,7 +218,7 @@ type TurnResult = { turn: { id: string; status: string; error?: { message: strin
 
 interface RuntimeHooks {
   role?: Role | null
-  approvalsReviewer?: CodexDefaults['approvalsReviewer']
+  approvalsReviewer?: () => CodexDefaults['approvalsReviewer']
   gate?: CodexHelperGate
   background?(terminals: CodexBackgroundTerminal[]): void
   subagents?(items: TranscriptItem[], running: number, turns: Record<string, string>): void
@@ -241,7 +241,6 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
   const role = hooks.role
   const planning = role?.mode === 'plan'
   const approvalPolicy = role?.mode === 'dontAsk' || planning ? 'never' : 'on-request'
-  const approvalsReviewer = approvalPolicy === 'on-request' && !hooks.gate ? hooks.approvalsReviewer ?? 'user' : 'user'
   const approvalPrefix = randomUUID()
   let children: CodexSubagents | undefined
   let background: CodexBackground | undefined
@@ -252,6 +251,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
       async function* stream(): AsyncGenerator<CodexEvent> {
         const { client, verify } = await ready
         if (options.signal?.aborted) return
+        const approvalsReviewer = approvalPolicy === 'on-request' && !hooks.gate ? hooks.approvalsReviewer?.() ?? 'user' : 'user'
         if (!thread) {
           const config = {
             ...(compactAt ? { model_auto_compact_token_limit: compactAt } : {}),
@@ -318,7 +318,7 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
             const skill = skillName ? (await listSkills(client, settings.workingDirectory).catch(() => [])).find((entry) => entry.name === skillName) : null
             if (options.signal?.aborted) return
             const active = await client.request<TurnResult>('turn/start', {
-              threadId, model: options.model, effort: options.effort ?? settings.modelReasoningEffort,
+              threadId, model: options.model, effort: options.effort ?? settings.modelReasoningEffort, approvalsReviewer,
               input: [
                 ...wireInput(input),
                 ...(skill ? [{ type: 'skill', name: skill.name, path: skill.path }] : [])

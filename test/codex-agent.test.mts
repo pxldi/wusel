@@ -237,3 +237,83 @@ test('Codex steers the active turn and queues only messages that the turn cannot
   assert.ok(!history.some((item) => 'text' in item && item.text === 'Unconfirmed'))
   process.kill()
 })
+
+test('an idle Codex parent coalesces native child wakes and records them without a user prompt', async () => {
+  const events = new EventEmitter()
+  const turns: Array<{ input: UserInput[]; wake: boolean }> = []
+  const states: Array<{ state: string; wake?: boolean }> = []
+  const threadId = '01900000-0000-7000-8000-000000000088'
+  const session: Session = {
+    id: 'test-codex-native-wake', key: null, name: 'Codex test', dir: tmp, prompt: 'First prompt',
+    createdAt: new Date().toISOString(), status: 'new', statusAt: null, running: true,
+    remote: null, worktree: null, parent: null, agent: 'codex', agentId: null
+  }
+  const done = Promise.withResolvers<() => void>()
+  const proceed = Promise.withResolvers<void>()
+  const thread = {
+    async runStreamed(input: UserInput[], options: TurnOptions & { wake?: boolean }) {
+      turns.push({ input, wake: !!options.wake })
+      return { events: (async function* (): AsyncGenerator<CodexEvent> {
+        yield { type: 'thread.started', thread_id: threadId }
+        if (input.some((part) => part.type === 'text' && part.text === 'User has the turn')) {
+          events.emit('held')
+          await proceed.promise
+        }
+        yield { type: 'turn.completed' }
+      })() }
+    }
+  }
+  const cli = codexCli((_env, _session, _role, _agents, _background, childDone) => {
+    done.resolve(childDone)
+    return { startThread: () => thread, resumeThread: () => thread }
+  })
+  const launch = await cli.start(session, { model: null, effort: null })
+  assert.ok('open' in launch)
+  const firstIdle = once(events, 'idle')
+  const process = launch.open({}, {
+    thread: (id) => { session.agentId = id },
+    state: (state, wake) => {
+      states.push({ state, wake })
+      events.emit(state)
+    }
+  })
+  const childDone = await done.promise
+  await firstIdle
+  const pause = () => new Promise((ok) => setTimeout(ok, 320))
+  const woke = once(events, 'idle')
+  childDone()
+  childDone()
+  // Keep the mock process alive until its unref'ed debounce fires.
+  await Promise.all([woke, pause()])
+  assert.deepEqual(turns, [
+    { input: [{ type: 'text', text: 'First prompt' }], wake: false },
+    { input: [], wake: true }
+  ])
+  assert.ok(states.some(({ state, wake }) => state === 'working' && wake))
+  const history = parseLines((await readLines(cli.transcriptPath(session)!)).lines, cli.parser())
+  assert.equal(history.filter((item) => item.k === 'user').length, 1)
+  assert.equal(history.filter((item) => item.k === 'turn').length, 2)
+
+  const held = once(events, 'held')
+  process.submit?.('User has the turn')
+  await held
+  childDone()
+  await pause()
+  const idle = once(events, 'idle')
+  proceed.resolve()
+  await idle
+  assert.equal(turns.length, 3)
+
+  const nextWake = once(events, 'idle')
+  childDone()
+  await Promise.all([nextWake, pause()])
+  assert.deepEqual(turns.at(-1), { input: [], wake: true })
+  assert.equal(turns.length, 4)
+
+  childDone()
+  process.interrupt?.()
+  childDone()
+  await pause()
+  assert.equal(turns.length, 4)
+  process.kill()
+})

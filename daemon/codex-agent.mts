@@ -34,11 +34,12 @@ async function lastReply(s: Session, raw = 0): Promise<Session['last']> {
 }
 
 type Notify = Parameters<Extract<Launch, { open: unknown }>['open']>[1]
-type Message = { text: string; images: string[]; queued?: boolean; compact?: boolean }
+type Message = { text: string; images: string[]; queued?: boolean; compact?: boolean; wake?: boolean }
+const CHILD_WAKE_MS = 250
 type CreateRuntime = (
   env: Record<string, string>, session: Session, role: Role | null,
   subagents: (items: TranscriptItem[], count: number, turns: Record<string, string>) => void,
-  background: (terminals: CodexBackgroundTerminal[]) => void
+  background: (terminals: CodexBackgroundTerminal[]) => void, childDone: () => void
 ) => CodexRuntime | Promise<CodexRuntime>
 type PendingApproval = Extract<CodexEvent, { type: 'approval' }>
 
@@ -52,6 +53,8 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
   const io = new EventEmitter()
   const pending: Message[] = []
   let active: AbortController | null = null
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined
+  let wakeStopped = false
   // A stopped session remains attached until its active SDK turn has released the thread.
   let exitCode: number | null = null
   let input = ''
@@ -84,6 +87,25 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
       ...(steered ? { queued: true } : {})
     })
     show(`› ${text}`)
+  }
+
+  const clearWake = (): void => {
+    clearTimeout(wakeTimer)
+    wakeTimer = undefined
+  }
+
+  const childDone = (): void => {
+    if (exitCode !== null || wakeStopped || role?.mode === 'plan') return
+    // Let Codex deliver its native report and collect completions that arrive together.
+    clearWake()
+    wakeTimer = setTimeout(() => {
+      wakeTimer = undefined
+      // A regular turn can consume the native mailbox itself. Never interrupt it or the user's queue.
+      if (active || pending.length || exitCode !== null || wakeStopped) return
+      pending.push({ text: '', images: [], wake: true })
+      void drain()
+    }, CHILD_WAKE_MS)
+    wakeTimer.unref()
   }
 
   async function turn(message: Message, signal: AbortSignal): Promise<void> {
@@ -135,8 +157,9 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
       }
     }
     if (message.queued) record({ k: 'queue', id: `${id}:dequeue`, at: now(), op: 'dequeue' })
-    if (!message.compact) recordInput(id, message.text, message.images)
+    if (!message.compact && !message.wake) recordInput(id, message.text, message.images)
     const content = userInput(message.text, message.images)
+    let skipped = false
     try {
       if (!thread) {
         runtime ??= await createRuntime(env, s, role, (items, count, turns) => {
@@ -146,11 +169,11 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
         }, (terminals) => {
           nativeCommands = terminals
           publishBackground()
-        })
+        }, childDone)
         if (signal.aborted) return
         thread = resumeId ? runtime.resumeThread(resumeId, options) : runtime.startThread(options)
       }
-      const turnOptions = { signal, model: s.live?.model || undefined, effort: s.live?.effort || undefined }
+      const turnOptions = { signal, model: s.live?.model || undefined, effort: s.live?.effort || undefined, wake: message.wake }
       if (message.compact && !thread.compact) throw new Error('This Codex runtime cannot compact the conversation')
       const { events } = message.compact ? await thread.compact!(turnOptions) : await thread.runStreamed(content, turnOptions)
       let complete = false
@@ -181,6 +204,10 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
         if (event.type === 'item.started' || event.type === 'item.completed') add(event.item, event.type === 'item.completed')
         if (event.type === 'turn.failed') throw new Error(event.error.message)
         if (event.type === 'error') throw new Error(event.message)
+        if (event.type === 'turn.skipped') {
+          skipped = true
+          return
+        }
         if (event.type === 'turn.completed' || event.type === 'turn.interrupted') complete = true
         if (event.type === 'turn.completed' && message.compact && !compacted)
           record({ k: 'compact', id: `${id}:compact`, at: now(), text: 'Codex compacted the conversation.' })
@@ -197,16 +224,16 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
         approvals.clear()
         publishApproval()
       }
-      if (exitCode === null) record({ k: 'turn', id: `${id}:turn`, at: now(), ms: Date.now() - started })
+      if (exitCode === null && !skipped) record({ k: 'turn', id: `${id}:turn`, at: now(), ms: Date.now() - started })
     }
   }
 
   async function drain(): Promise<void> {
     if (active || exitCode !== null) return
-    notify.state('working')
     try {
       for (let message = pending.shift(); message && exitCode === null; message = pending.shift()) {
         active = new AbortController()
+        notify.state('working', !!message.wake)
         await turn(message, active.signal)
       }
     } catch (error) {
@@ -224,6 +251,8 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
 
   const submit = (text: string, attachments: string[] = []): void => {
     if (exitCode !== null || (!text.trim() && !attachments.length)) return
+    wakeStopped = false
+    clearWake()
     const message = { text: text.trim(), images: attachments, queued: !!active }
     pending.push(message)
     if (message.queued) record({
@@ -251,6 +280,8 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
   })
 
   const interrupt = (): void => {
+    wakeStopped = true
+    clearWake()
     active?.abort()
     input = ''
   }
@@ -312,6 +343,7 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
     kill() {
       if (exitCode !== null) return
       exitCode = 0
+      clearWake()
       commands.close()
       if (pending.length) record({ k: 'queue', id: randomUUID(), at: new Date().toISOString(), op: 'popAll' })
       pending.length = 0
@@ -324,7 +356,7 @@ function connect(s: Session, env: Record<string, string>, notify: Notify, option
   }
 }
 
-export function codexCli(createRuntime: CreateRuntime = (env, _session, _role, subagents, background) => appServerRuntime(env, undefined, undefined, { subagents, background })): AgentCli {
+export function codexCli(createRuntime: CreateRuntime = (env, _session, _role, subagents, background, childDone) => appServerRuntime(env, undefined, undefined, { subagents, background, childDone })): AgentCli {
   const open = (s: Session, model: string | null, effort: string | null, resumeId: string | null, role: Role | null): Launch => {
     const options: ThreadOptions = {
       workingDirectory: s.dir,

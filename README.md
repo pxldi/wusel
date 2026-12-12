@@ -100,7 +100,8 @@ Settings → Agents shows sign-in status and configures model, reasoning effort,
 compaction. **Approve for me** sends eligible requests to Codex's automatic reviewer from the next turn in a top-level session. Add a named Codex profile there to use a separate `CODEX_HOME` and choose it in New Session.
 Sessions keep their chosen profile when resumed. Codex helpers inherit their lead's profile and use
 LARP's gate checks before running shell commands. Native Codex subagents appear in Background tasks
-with their own transcript and **Message** and **Stop** actions while they work. That panel also lists
+with their own transcript and **Message** and **Stop** actions while they work. When a direct subagent
+finishes, an idle lead can continue on a background turn to read its report. The panel also lists
 and stops background terminals reported by Codex. On Linux and macOS, **Start background command**
 runs a shell command from that panel in the session's workspace sandbox, independent of the chat.
 This action is available in ordinary top-level Codex sessions. The panel retains the most recent

@@ -362,8 +362,8 @@ export class Sessions {
   constructor(opts: Options, emit: (e: DaemonEvent) => void) {
     this.opts = opts
     this.emit = emit
-    this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env, session, role, subagents, background) => appServerRuntime(env, opts.mcp, role?.window ?? opts.codex?.compactAt, {
-      role, subagents, background, approvalsReviewer: () => opts.codex?.approvalsReviewer, ...(session.parent ? { gate: { session: session.id, socket: SOCKET, cwd: session.dir } } : {})
+    this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env, session, role, subagents, background, childDone) => appServerRuntime(env, opts.mcp, role?.window ?? opts.codex?.compactAt, {
+      role, subagents, background, childDone, approvalsReviewer: () => opts.codex?.approvalsReviewer, ...(session.parent ? { gate: { session: session.id, socket: SOCKET, cwd: session.dir } } : {})
     })) }
   }
 
@@ -496,9 +496,9 @@ export class Sessions {
     if (!sent.notes.size) this.sent.delete(lead.id)
   }
 
-  /** The turn is a wake: Claude Code's own note started it and no prompt of the user's waits for its answer. */
+  /** The turn is a wake and no prompt of the user's waits for its answer. */
   private wake(s: Session): boolean {
-    return this.prompts.has(s.id) && !this.owed.has(s.id)
+    return (s.agent === 'codex' ? s.wake === true : this.prompts.has(s.id)) && !this.owed.has(s.id)
   }
 
   /** The user sent something while Claude works (typed into a busy session, queued): that is owed an answer too. */
@@ -1050,7 +1050,13 @@ export class Sessions {
       name: 'xterm-256color', cols, rows, cwd: s.dir, env: sessionEnv(process.env, l.env, s), useConptyDll: true
     })
     const p = 'open' in l ? l.open(codexProfileEnv(sessionEnv(process.env, {}, s), s.codexProfile?.home), {
-      state: (state) => this.signal(s, { state }),
+      state: (state, wake) => {
+        if (wake !== undefined && !!s.wake !== wake) {
+          s.wake = wake
+          this.changed(s)
+        }
+        this.signal(s, { state })
+      },
       thread: (id) => this.setAgentId(s, id),
       approval: (approval) => {
         s.codexApproval = approval

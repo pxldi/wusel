@@ -102,3 +102,35 @@ test('Codex child cards reflect an active turn and its real command activity', (
   assert.ok(progress?.k === 'agent')
   assert.equal(progress.last, 'Worktree is clean.')
 })
+
+test('only a new successful or failed turn of a known direct Codex child wakes its parent', () => {
+  let wakes = 0
+  const agents = new CodexSubagents(root, () => { wakes++ })
+  const finish = (agent: string, id: string, status = 'completed') => agents.turn(agent, { id, status }, false, later)
+
+  agents.turn(other, { id: turn }, true, start)
+  finish(other, turn)
+  agents.update(root, spawn, start)
+  agents.update(child, { ...spawn, senderThreadId: child, receiverThreadIds: [nested], agentsStates: {} }, start)
+  agents.turn(nested, { id: turn }, true, start)
+  finish(nested, turn)
+  agents.turn(child, { id: turn }, true, start)
+  finish(child, turn, 'interrupted')
+  assert.equal(wakes, 0)
+
+  agents.turn(child, { id: nextTurn }, true, start)
+  finish(child, turn) // A late completion of the previous turn.
+  assert.equal(wakes, 0)
+  const rootSide = { id: `subagent-completed-${nextTurn}`, type: 'subAgentActivity', agentThreadId: child, kind: 'completed' }
+  agents.update(root, rootSide, later, true)
+  finish(child, nextTurn)
+  agents.update(root, rootSide, later, true)
+  agents.turn(child, { id: nextTurn }, true, later) // Repeated start for the same finished turn.
+  finish(child, nextTurn)
+  assert.equal(wakes, 1)
+
+  const failed = '01900000-0000-7000-8000-000000000010'
+  agents.turn(child, { id: failed }, true, later)
+  finish(child, failed, 'failed')
+  assert.equal(wakes, 2)
+})

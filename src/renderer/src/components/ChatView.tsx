@@ -51,6 +51,7 @@ import { openDiff, openFile } from '@/lib/sidepanel'
 import { openLink } from '@/lib/browser'
 import { splitLocal } from '../../../../shared/browser.mts'
 import { hrefRef } from '../../../../shared/files.mts'
+import { mediaOf } from '../../../../shared/session-tools.mts'
 import { type AgentKind, AGENT_NAMES } from '../../../../shared/agent-kind.mts'
 import { issueUrl, keyInHref } from '../../../../shared/keys.mts'
 import type { Task } from '../../../../shared/tasks.mts'
@@ -167,27 +168,57 @@ function Printed({ text }: { text: string }) {
   )
 }
 
+function ChatMedia({ session, path, kind, alt, video }: {
+  session: string; path: string; kind: 'image' | 'video'; alt?: string; video?: React.RefObject<HTMLVideoElement | null>
+}) {
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    void window.files.media(session, path).then((value) => { if (alive) setUrl(value) }).catch(() => {})
+    return () => { alive = false }
+  }, [session, path])
+  if (!url) return alt ? <span data-chat-file={path}>{alt}</span> : null
+  return (
+    <span data-chat-file={path} className="my-2 block max-w-full">
+      {kind === 'image' ? <Thumb src={url} all={[url]} alt={alt} />
+        : <video ref={video} src={url} controls preload="metadata" aria-label={alt || path.split(/[\\/]/).pop()}
+          className="block max-h-80 max-w-full rounded-lg border border-line" />}
+    </span>
+  )
+}
+
 /** A link in an answer; links to a ticket of a tracker look like one. */
 function Link({ href, title, children }: { href?: string; title?: string; children?: React.ReactNode }) {
   const { links } = useContext(TicketContext)
   const session = useContext(FileSession)
+  const video = useRef<HTMLVideoElement>(null)
   const rv = session ? parseReviewHref(href) : null
   if (rv) return <ReviewChip session={session!} review={rv.review} n={rv.n}>{children}</ReviewChip>
   const ticket = keyInHref(href, Object.values(links))
   const file = session ? hrefRef(href) : null
-  if (file)
+  if (session && file) {
+    const media = mediaOf(file.path)
     return (
-      <a
-        href="#"
-        className="file-link"
-        onClick={(e) => {
-          e.preventDefault()
-          openFile(session!, file.path, file.line)
-        }}
-      >
-        {children}
-      </a>
+      <>
+        <a
+          href="#"
+          className="file-link"
+          data-chat-file={file.path}
+          onClick={(e) => {
+            e.preventDefault()
+            if (video.current) {
+              const player = video.current
+              player.scrollIntoView({ block: 'nearest' })
+              void player.play().catch(() => player.focus())
+            } else openFile(session, file.path, file.line)
+          }}
+        >
+          {children}
+        </a>
+        {media && <ChatMedia key={`${session}:${file.path}`} session={session} path={file.path} kind={media} video={video} />}
+      </>
     )
+  }
   return (
     // A ticket link has its own hover card; a second tooltip with its title would cover it.
     <Hint label={ticket ? undefined : title}>
@@ -206,15 +237,16 @@ function Link({ href, title, children }: { href?: string; title?: string; childr
   )
 }
 
-const link = {
-  a: Link,
-  pre: CodeBlock,
-  img: ({ src, alt }: { src?: string | Blob; alt?: string }) => {
-    const raw = typeof src === 'string' ? src : ''
-    const url = raw.startsWith('/') ? `adfile://${encodeURI(raw)}` : raw.startsWith('file://') ? raw.replace(/^file:/, 'adfile:') : raw
-    return url ? <Thumb src={url} all={[url]} className="my-2 inline-block" /> : <span>{alt}</span>
-  }
+function ChatImage({ src, alt }: { src?: string | Blob; alt?: string }) {
+  const session = useContext(FileSession)
+  const raw = typeof src === 'string' ? src : ''
+  const ref = hrefRef(raw)
+  if (session && ref) return <ChatMedia key={`${session}:${ref.path}`} session={session} path={ref.path} kind="image" alt={alt} />
+  const url = raw.startsWith('/') ? `adfile://${encodeURI(raw)}` : raw.startsWith('file://') ? raw.replace(/^file:/, 'adfile:') : raw
+  return url ? <Thumb src={url} all={[url]} alt={alt} className="my-2 inline-block" /> : <span>{alt}</span>
 }
+
+const link = { a: Link, pre: CodeBlock, img: ChatImage }
 
 const Text = memo(function Text({ text }: { text: string }) {
   const tickets = useContext(TicketContext)

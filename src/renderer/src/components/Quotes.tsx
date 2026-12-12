@@ -3,12 +3,13 @@
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Hint } from '@/components/ui/tooltip'
 import { addQuote, removeQuote, type Quote } from '@/lib/quotes'
-import { Copy, FileCode, MessageSquareCode, Reply, TextQuote, X } from 'lucide-react'
+import { Copy, FileCode, FolderOpen, MessageSquareCode, Reply, TextQuote, X } from 'lucide-react'
 import { micromark } from 'micromark'
 import { gfm, gfmHtml } from 'micromark-extension-gfm'
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { createPortal } from 'react-dom'
+import { toast } from 'sonner'
 import type { Row } from '../../../../shared/chat.mts'
 import { isHelperNote } from '../../../../shared/subsessions.mts'
 import { quoteLine, splitQuotes } from '../../../../shared/quotes.mts'
@@ -60,7 +61,7 @@ export function MessageActions({ box, rows, session }: { box: React.RefObject<HT
 
   // ---- Right-click menu ----
   const trigger = useRef<HTMLSpanElement>(null)
-  const [menu, setMenu] = useState<{ m: Message; sel: string } | null>(null)
+  const [menu, setMenu] = useState<{ m: Message; sel: string; file: string | null } | null>(null)
   useEffect(() => {
     const el = box.current
     if (!el) return
@@ -72,7 +73,8 @@ export function MessageActions({ box, rows, session }: { box: React.RefObject<HT
       e.preventDefault()
       const s = window.getSelection()
       const sel = s && !s.isCollapsed && s.rangeCount && s.getRangeAt(0).intersectsNode(row) ? s.toString().trim() : ''
-      setMenu({ m, sel })
+      const file = (e.target as Element | null)?.closest?.<HTMLElement>('[data-chat-file]')?.dataset.chatFile ?? null
+      setMenu({ m, sel, file })
       // The menu opens where the click was: Radix reads the point from the event on its trigger.
       trigger.current?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY }))
     }
@@ -167,6 +169,16 @@ export function MessageActions({ box, rows, session }: { box: React.RefObject<HT
         </ContextMenuTrigger>
         {menu && (
           <ContextMenuContent className="w-56" onCloseAutoFocus={(e) => e.preventDefault()}>
+            {menu.file && (
+              <>
+                <ContextMenuItem onSelect={() => void window.files.reveal(session, menu.file!).catch((e: Error) => {
+                  toast.error('Could not show the file', { description: e.message })
+                })}>
+                  <FolderOpen /> Show in file manager
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+              </>
+            )}
             {menu.sel && (
               <>
                 <ContextMenuItem onSelect={() => window.larp.copy(menu.sel)}>

@@ -222,6 +222,8 @@ contextBridge.exposeInMainWorld('jira', jira)
 // The side panel's files; main checks every path against the session's folder and its chat.
 const files: FilesApi = {
   read: (session, ref) => ipcRenderer.invoke('files:read', session, ref),
+  media: (session, ref) => ipcRenderer.invoke('files:media', session, ref),
+  reveal: (session, ref) => ipcRenderer.invoke('files:reveal', session, ref),
   changes: (session, root) => ipcRenderer.invoke('files:changes', session, root ?? null),
   diff: (session, from, to, root) => ipcRenderer.invoke('files:diff', session, from, to, root ?? null),
   revisions: (session, root) => ipcRenderer.invoke('files:revisions', session, root ?? null),

@@ -15,7 +15,7 @@ export interface FileRef {
 
 /** Extensions that make a bare name (no slash) a file: `App.tsx`, not `e.g` or `example.com`. */
 const EXT =
-  'ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|html|htm|py|rs|go|c|h|cc|cpp|hpp|cxx|java|kt|kts|swift|rb|php|sh|bash|zsh|fish|toml|yaml|yml|xml|sql|lua|txt|svg|png|jpe?g|gif|webp|avif|bmp|ini|cfg|conf|lock|gd|gdshader|tscn|cs|vue|svelte|zig|nix|dart|scala|ex|exs|erl|hs|ml|log|csv|tsv|env|service|desktop|glsl|wgsl|hlsl|proto|graphql|tf|cmake|mk|patch|diff'
+  'ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|md|mdx|css|scss|sass|less|html|htm|py|rs|go|c|h|cc|cpp|hpp|cxx|java|kt|kts|swift|rb|php|sh|bash|zsh|fish|toml|yaml|yml|xml|sql|lua|txt|svg|png|jpe?g|gif|webp|avif|bmp|mp4|webm|mov|m4v|ogv|blend|zip|ini|cfg|conf|lock|gd|gdshader|tscn|cs|vue|svelte|zig|nix|dart|scala|ex|exs|erl|hs|ml|log|csv|tsv|env|service|desktop|glsl|wgsl|hlsl|proto|graphql|tf|cmake|mk|patch|diff'
 const NAMES = 'Makefile|Dockerfile|Justfile|LICENSE|README|CHANGELOG|Containerfile'
 const SEG = "[\\w+.-]+"
 /**
@@ -376,6 +376,10 @@ export type RepoText = { kind: 'text'; text: string } | { kind: 'missing' } | { 
 export interface FilesApi {
   /** A file of a session: inside its folder, or outside when the session's chat mentions it. */
   read(session: string, ref: string): Promise<FileView>
+  /** A validated local image or video, served through LARP's media protocol. */
+  media(session: string, ref: string): Promise<string | null>
+  /** Select the file in the user's file manager after checking the session path. */
+  reveal(session: string, ref: string): Promise<void>
   /**
    * What the session changed in its folder against the branch it started from, uncommitted work included.
    * `root`, here and below: another repository's folder picked in Changes (RepoChoice.dir); null: the session's.

@@ -1,8 +1,8 @@
 // LARP daemon: HTTP + WebSocket on a unix socket (owner-only), see protocol.ts.
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import type { ClientFrame, DaemonConfig, DaemonEvent, HeldStart, Session, StartRequest, UndoStep } from '../shared/protocol.ts'
 import { isHeld } from '../shared/clarify.mts'
@@ -12,7 +12,7 @@ import { HELPER_MODES, isApproval, isHelperMode, isSharedGates, parseApprovals, 
 import { parseAccounts, pickAccount } from '../shared/accounts.mts'
 import { listening, migrateFromAgentdash, migrateFromWusel, oldAppRunning, oldSocket, renamePairs } from '../shared/migrate.mts'
 import { baseDirs, configDir, defaultClaude, expandHome, isPipe } from '../shared/paths.mts'
-import { agentInfo, agyUsage } from './agent-info.mts'
+import { agentInfo, agyUsage, codexModels } from './agent-info.mts'
 import { search } from './search.mts'
 import { follow } from './transcript.mts'
 import { QuestMcp } from './quest-mcp.mts'
@@ -270,7 +270,7 @@ export async function runDaemon(): Promise<void> {
   const available = async (): Promise<Available> => {
     const installed = existsSync(agyPath({ agy: cfg.agy }))
     if (!installed) return { agy: false, agyModels: [] }
-    const list = await Promise.race([agentInfo(cfg.agy), new Promise<null>((ok) => setTimeout(() => ok(null), 2000).unref())])
+    const list = await Promise.race([agentInfo(cfg.agy, false), new Promise<null>((ok) => setTimeout(() => ok(null), 2000).unref())])
     return { agy: true, agyModels: list?.find((a) => a.kind === 'agy')?.models.map((m) => m.id) ?? [] }
   }
   models = new ModelChoice({
@@ -738,13 +738,41 @@ export async function runDaemon(): Promise<void> {
       }
       if (parts[2] === 'send' && req.method === 'POST') {
         const b = await body(req)
-        if (typeof b.text !== 'string' || !b.text.trim()) return send(res, 400, { error: 'text missing' })
+        const images = b.images ?? []
+        if (!Array.isArray(images) || !images.every((file): file is string => typeof file === 'string' && isAbsolute(file)))
+          return send(res, 400, { error: 'images must be absolute file paths' })
+        if (typeof b.text !== 'string' || (!b.text.trim() && !images.length))
+          return send(res, 400, { error: 'text or an image is required' })
+        if (images.length) {
+          if (s.agent !== 'codex') return send(res, 400, { error: 'this session does not accept image paths through /send' })
+          const files = await Promise.all(images.map((file) => stat(file).catch(() => null)))
+          if (files.some((file) => !file?.isFile())) return send(res, 400, { error: 'an attached image file is missing' })
+        }
         // A caller that holds its text for later (Send review) asks to be refused while a prompt waits: the
         // text would land in the prompt and its Enter would pick an answer.
         if (b.unlessAsking === true && (s.ask || sessions.menuOnScreen(s))) return send(res, 409, { error: 'waits at a prompt' })
         sessions.cancelSelfArchive(s)
-        sessions.say(s, b.text)
+        sessions.say(s, b.text, { images })
         return send(res, 200, {})
+      }
+      if (parts[2] === 'codex-approval' && req.method === 'POST') {
+        if (req.headers['x-larp-caller']) return send(res, 403, { error: 'approval requires the user' })
+        const b = await body(req)
+        if (typeof b.id !== 'string' || (b.decision !== 'accept' && b.decision !== 'decline'))
+          return send(res, 400, { error: 'approval id and decision are required' })
+        return sessions.approveCodex(s, b.id, b.decision) ? send(res, 200, {}) : send(res, 409, { error: 'that approval is no longer waiting' })
+      }
+      if (parts[2] === 'codex-model' && req.method === 'PATCH') {
+        if (s.agent !== 'codex') return send(res, 400, { error: 'that session does not run Codex' })
+        const b = await body(req)
+        const model = (await codexModels()).find((entry) => entry.id === b.model)
+        if (!model || (b.effort != null && !model.efforts?.some((effort) => effort === b.effort)))
+          return send(res, 400, { error: 'model or reasoning effort is unavailable' })
+        sessions.setCodexModel(s, model.id, model.name, typeof b.effort === 'string' ? b.effort : model.defaultEffort ?? null)
+        return send(res, 200, s)
+      }
+      if (parts[2] === 'interrupt' && req.method === 'POST') {
+        return sessions.interrupt(s) ? send(res, 200, {}) : send(res, 409, { error: 'no interruptible session is running' })
       }
       if (parts[2] === 'voice' && req.method === 'GET') return send(res, 200, await sessions.voiceCheck(s))
       if (parts[2] === 'voice' && req.method === 'POST') {

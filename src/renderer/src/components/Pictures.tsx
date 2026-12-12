@@ -1,7 +1,6 @@
-// Pictures typed in with a message: the composer, the quick start of an empty pane and the New Session
-// dialog all take pasted or dropped pictures the same way, as files Claude Code attaches when their paths
-// are pasted in.
+// Pictures attached to a message in the composer, an empty pane or the New Session dialog.
 import { X } from 'lucide-react'
+import { toast } from 'sonner'
 import { useCallback, useRef, useState } from 'react'
 import type { Session } from '../../../../shared/protocol'
 import { isReady, pasteTooSoon } from '@/lib/firstprompt.mts'
@@ -75,10 +74,12 @@ export function PictureStrip({ files, onRemove, className }: { files: string[]; 
 }
 
 /**
- * Types text and pictures into a session that was just started, once Claude Code's screen is up, the way the
- * composer sends a message. Gives up waiting after `timeoutMs` and sends anyway.
+ * Send the first message with pictures. Terminal sessions wait for the CLI to draw its input.
  */
 export function sendWhenReady(s: Session, text: string, images: string[], timeoutMs = 20_000): Promise<void> {
+  if (s.agent === 'codex') return window.larp.say(s.id, text, images).catch((error: Error) => {
+    toast.error('Could not send the Codex message', { description: error.message })
+  })
   return new Promise((resolve) => {
     let done = false
     const go = (): void => {

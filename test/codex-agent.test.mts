@@ -1,0 +1,142 @@
+import { tmp } from './isolate.mts'
+import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { once, EventEmitter } from 'node:events'
+import { after, test } from 'node:test'
+import type { ThreadOptions, TurnOptions, UserInput } from '@openai/codex-sdk'
+import type { CodexEvent } from '../daemon/codex-app-server.mts'
+import type { CodexDecision, Session } from '../shared/protocol.ts'
+import { waiting } from '../shared/queue.mts'
+import { codexCli } from '../daemon/codex-agent.mts'
+import { STATE } from '../daemon/state.mts'
+import { parseLines, readLines } from '../daemon/transcript.mts'
+import { rmTmp } from './rm-tmp.mts'
+
+mkdirSync(STATE, { recursive: true })
+after(() => rmTmp(tmp))
+
+test('Codex streams a transcript, queues messages with images, interrupts and reopens the same thread', async () => {
+  const events = new EventEmitter()
+  const turns: UserInput[][] = []
+  const threads: { id: string | null; options: ThreadOptions }[] = []
+  const threadId = '01900000-0000-7000-8000-000000000001'
+  const session: Session = {
+    id: 'test-codex', key: null, name: 'Codex test', dir: tmp, prompt: 'First prompt',
+    createdAt: new Date().toISOString(), status: 'new', statusAt: null, running: false,
+    remote: null, worktree: null, parent: null, agent: 'codex', agentId: null
+  }
+  const continueFirst = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const picture = join(tmp, 'a picture.png')
+  const decision = Promise.withResolvers<CodexDecision>()
+  const runtime = (id: string | null, options: ThreadOptions) => {
+    threads.push({ id, options })
+    return {
+      async runStreamed(input: UserInput[], { signal }: TurnOptions): Promise<{ events: AsyncGenerator<CodexEvent> }> {
+        const first = !turns.length
+        turns.push(input)
+        return {
+          events: (async function* () {
+            if (input[0]?.type === 'text' && input[0].text === 'Please wait') {
+              yield { type: 'turn.started' }
+              events.emit('cancellable')
+              await once(signal!, 'abort')
+              return
+            }
+            if (first) {
+              yield { type: 'thread.started', thread_id: threadId }
+              started.resolve()
+              await continueFirst.promise
+              yield {
+                type: 'approval',
+                approval: { id: 'check-1', title: 'Bash command', detail: 'git status', cwd: tmp, reason: null },
+                decide: decision.resolve
+              }
+              await decision.promise
+            }
+            const command = { id: 'command', type: 'command_execution' as const, command: 'git status', aggregated_output: 'clean' }
+            yield { type: 'item.started', item: { ...command, status: 'in_progress' } }
+            yield { type: 'item.completed', item: { ...command, status: 'completed' } }
+            yield { type: 'item.completed', item: { id: 'answer', type: 'agent_message', text: 'Ready.' } }
+            yield { type: 'turn.completed', usage: { input_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 } }
+          })()
+        }
+      }
+    }
+  }
+  const cli = codexCli(() => ({ startThread: (opts) => runtime(null, opts), resumeThread: runtime }))
+  const notify = {
+    thread: (id: string) => { session.agentId = id },
+    state: (state: string) => { events.emit(state) },
+    approval: (value: Session['codexApproval']) => { events.emit('approval', value) }
+  }
+  const launch = await cli.start(session, { model: null, effort: null })
+  assert.ok('open' in launch)
+  const process = launch.open({}, notify)
+  await started.promise
+  process.write('\x1b[200~Second prompt\nwith two lines\x1b[201~')
+  process.write('\r')
+  process.submit?.('', [picture])
+  const idle = once(events, 'idle')
+  const prompt = once(events, 'approval')
+  continueFirst.resolve()
+  const [approval] = await prompt
+  assert.equal(approval.detail, 'git status')
+  assert.equal(process.approve?.('stale', 'accept'), false)
+  assert.equal(process.approve?.(approval.id, 'accept'), true)
+  assert.equal(process.approve?.(approval.id, 'accept'), false)
+  assert.equal(await decision.promise, 'accept')
+  await idle
+  assert.deepEqual(turns, [
+    [{ type: 'text', text: 'First prompt' }],
+    [{ type: 'text', text: 'Second prompt\nwith two lines' }],
+    [{ type: 'local_image', path: picture }]
+  ])
+  assert.equal(threads[0].options.workingDirectory, tmp)
+  assert.equal(threads[0].options.sandboxMode, 'workspace-write')
+  assert.equal(threads[0].options.approvalPolicy, 'on-request')
+  const path = cli.transcriptPath(session)!
+  const history = parseLines((await readLines(path)).lines, cli.parser())
+  assert.equal(history.filter((item) => item.k === 'assistant').length, 3)
+  assert.equal(history.filter((item) => item.k === 'tool').length, 3)
+  assert.equal(history.filter((item) => item.k === 'result' && item.ok).length, 3)
+  assert.equal(history.filter((item) => item.k === 'queue').length, 4)
+  const secondPrompt = history.findIndex((item) => item.k === 'user' && item.text.startsWith('Second prompt'))
+  assert.deepEqual(waiting(history.slice(0, secondPrompt + 1)).map((item) => item.images), [[pathToFileURL(picture).href]])
+  assert.deepEqual(waiting(history), [])
+  assert.equal((await cli.lastReply(session))?.text, 'Ready.')
+  process.kill()
+
+  const resumed = await cli.resume(session)
+  assert.ok(resumed && 'open' in resumed)
+  const next = resumed.open({}, notify)
+  const finished = once(events, 'idle')
+  next.submit?.('After resume')
+  await finished
+  assert.deepEqual(threads.map((thread) => thread.id), [null, threadId])
+  assert.equal(turns.length, 4)
+
+  const beforeInterrupt = once(events, 'cancellable')
+  next.submit?.('Please wait')
+  await beforeInterrupt
+  next.submit?.('After interrupt')
+  const afterInterrupt = once(events, 'idle')
+  next.interrupt?.()
+  await afterInterrupt
+  assert.deepEqual(turns.at(-1), [{ type: 'text', text: 'After interrupt' }])
+  assert.deepEqual(threads.map((thread) => thread.id), [null, threadId])
+
+  const beforeStop = once(events, 'cancellable')
+  next.submit?.('Please wait')
+  await beforeStop
+  next.submit?.('Discard this')
+  const stopped = new Promise((resolve) => next.onExit(resolve))
+  next.kill()
+  assert.deepEqual(await stopped, { exitCode: 0 })
+  const afterStop = parseLines((await readLines(path)).lines, cli.parser())
+  const last = afterStop.at(-1)
+  assert.ok(last?.k === 'queue' && last.op === 'popAll')
+  assert.equal(turns.length, 7)
+})

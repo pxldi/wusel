@@ -1,0 +1,281 @@
+import type { ThreadOptions, UserInput } from '@openai/codex-sdk'
+import { appendFileSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { isAbsolute, join, relative, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { CodexDecision, Session, TranscriptItem } from '../shared/protocol.ts'
+import type { AgentCli, Launch, SessionProcess } from './agent-cli.mts'
+import { STATE } from './state.mts'
+import { preview, readLines } from './transcript.mts'
+import { appServerRuntime, type CodexEvent, type CodexItem, type CodexMcp, type CodexRuntime, type CodexTurn } from './codex-app-server.mts'
+import { findVcsRoot } from '../shared/vcs-root.mts'
+
+const transcript = (s: Session): string => join(STATE, `${s.id}.codex.jsonl`)
+
+function parse(line: string): TranscriptItem[] {
+  try {
+    const item = JSON.parse(line) as TranscriptItem | null
+    return item?.k ? [item] : []
+  } catch {
+    return []
+  }
+}
+
+async function lastReply(s: Session, raw = 0): Promise<Session['last']> {
+  const path = transcript(s)
+  const size = await stat(path).then((f) => f.size, () => 0)
+  const from = Math.max(0, size - Math.max(raw * 2, 400_000))
+  const { lines } = await readLines(path, from)
+  const answer = lines.flatMap(parse).findLast((i) => i.k === 'assistant' && i.text.trim())
+  return answer?.k === 'assistant' ? { text: raw ? answer.text.slice(0, raw) : preview(answer.text), at: answer.at } : null
+}
+
+type Notify = Parameters<Extract<Launch, { open: unknown }>['open']>[1]
+type Message = { text: string; images: string[]; queued?: boolean }
+type CreateRuntime = (env: Record<string, string>) => CodexRuntime | Promise<CodexRuntime>
+type PendingApproval = Extract<CodexEvent, { type: 'approval' }>
+
+function connect(s: Session, env: Record<string, string>, notify: Notify, options: ThreadOptions, resumeId: string | null, createRuntime: CreateRuntime): SessionProcess {
+  let thread: CodexTurn | null = null
+  let runtime: CodexRuntime | null = null
+  const approvals = new Map<string, PendingApproval>()
+  const publishApproval = (): void => {
+    notify.approval?.(approvals.values().next().value?.approval ?? null)
+  }
+  const io = new EventEmitter()
+  const pending: Message[] = []
+  let active: AbortController | null = null
+  // A stopped session remains attached until its active SDK turn has released the thread.
+  let exitCode: number | null = null
+  let input = ''
+
+  const show = (text: string): void => {
+    // Agent output is text, including when a client follows it in the terminal.
+    const safe = text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')
+    io.emit('data', safe.replace(/\n/g, '\r\n') + '\r\n')
+  }
+  const record = (item: TranscriptItem): void => {
+    appendFileSync(transcript(s), JSON.stringify(item) + '\n', { mode: 0o600 })
+  }
+
+  async function turn(message: Message, signal: AbortSignal): Promise<void> {
+    const id = randomUUID()
+    const started = Date.now()
+    const now = (): string => new Date().toISOString()
+    const calls = new Set<string>()
+    const repo = await findVcsRoot(s.dir)
+    if (exitCode !== null || signal.aborted) return
+    const add = (item: CodexItem, complete: boolean): void => {
+      const itemId = `${id}:${item.id}`
+      if (item.type === 'agent_message' && complete && item.text.trim()) {
+        record({ k: 'assistant', id: itemId, at: now(), text: item.text, model: options.model })
+        show(item.text)
+      }
+      if (item.type === 'file_change' && complete) {
+        item.changes.forEach((change, index) => {
+          const path = resolve(s.dir, change.path)
+          const local = repo ? relative(repo.top, path) : null
+          const diffPath = local && local !== '..' && !local.startsWith('../') && !local.startsWith('..\\') && !isAbsolute(local) ? local : null
+          const changeId = `${itemId}:${index}`
+          const tool = change.kind === 'add' ? 'Write' : 'Edit'
+          const args = { file_path: path, diff_path: diffPath, patch: change.diff }
+          record({ k: 'tool', id: changeId, at: now(), name: tool, tool, summary: change.path, args })
+          record({ k: 'result', id: changeId, at: now(), ok: item.status === 'completed', text: '' })
+        })
+        return
+      }
+      if (item.type !== 'command_execution' && item.type !== 'mcp_tool_call') return
+      if (!calls.has(itemId)) {
+        const command = item.type === 'command_execution'
+        const name = command ? 'Bash' : `mcp__${item.server}__${item.tool}`
+        const summary = command ? item.command : item.tool
+        const args = command ? { command: item.command }
+          : item.arguments && typeof item.arguments === 'object' && !Array.isArray(item.arguments)
+            ? item.arguments as Record<string, unknown> : {}
+        calls.add(itemId)
+        record({ k: 'tool', id: itemId, at: now(), name, tool: name, summary, args })
+        show(summary)
+      }
+      if (complete) {
+        const response = item.type === 'mcp_tool_call' ? item.result as {
+          structuredContent?: unknown; content?: { type: string; text?: string }[]
+        } | undefined : undefined
+        const text = item.type === 'command_execution' ? item.aggregated_output
+          : item.error?.message ?? (response?.structuredContent != null ? JSON.stringify(response.structuredContent)
+            : response?.content?.flatMap((part) => part.text ?? []).join('\n') ?? '')
+        record({ k: 'result', id: itemId, at: now(), ok: item.status === 'completed', text: text.slice(-32_000) })
+      }
+    }
+    if (message.queued) record({ k: 'queue', id: `${id}:dequeue`, at: now(), op: 'dequeue' })
+    record({ k: 'user', id, at: now(), text: message.text, images: message.images.map((p) => pathToFileURL(p).href) })
+    show(`› ${message.text}`)
+    const content: UserInput[] = [
+      ...(message.text ? [{ type: 'text' as const, text: message.text }] : []),
+      ...message.images.map((path) => ({ type: 'local_image' as const, path }))
+    ]
+    try {
+      if (!thread) {
+        runtime ??= await createRuntime(env)
+        if (signal.aborted) return
+        thread = resumeId ? runtime.resumeThread(resumeId, options) : runtime.startThread(options)
+      }
+      const { events } = await thread.runStreamed(content, {
+        signal, model: s.live?.model || undefined, effort: s.live?.effort || undefined
+      })
+      let complete = false
+      for await (const event of events) {
+        if (exitCode !== null) return
+        if (event.type === 'thread.started') notify.thread(event.thread_id)
+        if (event.type === 'approval') {
+          approvals.set(event.approval.id, event)
+          publishApproval()
+        }
+        if (event.type === 'approval.resolved' && approvals.delete(event.id)) publishApproval()
+        if (event.type === 'item.started' || event.type === 'item.completed') add(event.item, event.type === 'item.completed')
+        if (event.type === 'turn.failed') throw new Error(event.error.message)
+        if (event.type === 'error') throw new Error(event.message)
+        if (event.type === 'turn.completed' || event.type === 'turn.interrupted') complete = true
+      }
+      if (!complete && !signal.aborted) throw new Error('The reply stream ended before the turn completed.')
+    } catch (error) {
+      if (exitCode === null && !signal.aborted) {
+        const text = `Codex: ${error instanceof Error ? error.message : String(error)}`
+        record({ k: 'assistant', id: `${id}:error`, at: now(), text })
+        show(text)
+      }
+    } finally {
+      if (approvals.size) {
+        approvals.clear()
+        publishApproval()
+      }
+      if (exitCode === null) record({ k: 'turn', id: `${id}:turn`, at: now(), ms: Date.now() - started })
+    }
+  }
+
+  async function drain(): Promise<void> {
+    if (active || exitCode !== null) return
+    notify.state('working')
+    try {
+      for (let message = pending.shift(); message && exitCode === null; message = pending.shift()) {
+        active = new AbortController()
+        await turn(message, active.signal)
+      }
+    } catch (error) {
+      show(error instanceof Error ? error.message : String(error))
+      exitCode = 1
+    } finally {
+      active = null
+      if (exitCode !== null) {
+        runtime?.close?.()
+        io.emit('exit', { exitCode })
+      } else notify.state('idle')
+    }
+  }
+
+  const submit = (text: string, attachments: string[] = []): void => {
+    if (exitCode !== null || (!text.trim() && !attachments.length)) return
+    const message = { text: text.trim(), images: attachments, queued: !!active }
+    pending.push(message)
+    if (message.queued) record({
+      k: 'queue', id: randomUUID(), at: new Date().toISOString(), op: 'enqueue',
+      text: message.text, images: message.images.map((p) => pathToFileURL(p).href)
+    })
+    void drain()
+  }
+  queueMicrotask(() => {
+    if (exitCode !== null) return
+    show('Codex')
+    if (!resumeId && s.prompt) submit(s.prompt)
+  })
+
+  const interrupt = (): void => {
+    active?.abort()
+    input = ''
+  }
+  return {
+    onData: (listener) => io.on('data', listener),
+    onExit: (listener) => io.on('exit', listener),
+    submit,
+    interrupt,
+    approve(id: string, decision: CodexDecision) {
+      if (id !== approvals.keys().next().value) return false
+      const request = approvals.get(id)!
+      request.decide(decision)
+      approvals.delete(id)
+      publishApproval()
+      return true
+    },
+    write(data) {
+      if (exitCode !== null) return
+      if (data === '\x1b' || data === '\x03') {
+        interrupt()
+        return
+      }
+      const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(data)
+      if (paste) {
+        input += paste[1]
+        return
+      }
+      if (data.startsWith('\x1b')) return
+      for (const [i, line] of data.split(/\r\n|\r|\n/).entries()) {
+        if (i > 0) {
+          submit(input)
+          input = ''
+        }
+        for (const ch of line) {
+          if (ch === '\x7f' || ch === '\b') input = Array.from(input).slice(0, -1).join('')
+          else if (ch >= ' ') input += ch
+        }
+      }
+    },
+    resize() {},
+    kill() {
+      if (exitCode !== null) return
+      exitCode = 0
+      if (pending.length) record({ k: 'queue', id: randomUUID(), at: new Date().toISOString(), op: 'popAll' })
+      pending.length = 0
+      if (active) active.abort()
+      else {
+        runtime?.close?.()
+        queueMicrotask(() => io.emit('exit', { exitCode: 0 }))
+      }
+    }
+  }
+}
+
+export function codexCli(createRuntime: CreateRuntime = appServerRuntime): AgentCli {
+  const open = (s: Session, model: string | null, effort: string | null, resumeId: string | null): Launch => {
+    const options: ThreadOptions = {
+      workingDirectory: s.dir,
+      skipGitRepoCheck: true,
+      sandboxMode: 'workspace-write',
+      approvalPolicy: 'on-request',
+      ...(model ? { model } : {}),
+      ...(effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'xhigh' ? { modelReasoningEffort: effort } : {})
+    }
+    return { open: (env, notify) => connect(s, env, notify, options, resumeId, createRuntime) }
+  }
+  return {
+    kind: 'codex',
+    async start(s, o) {
+      return open(s, o.model ?? s.live?.model ?? null, o.effort ?? s.live?.effort ?? null, null)
+    },
+    async resume(s) {
+      return s.agentId ? open(s, s.live?.model ?? null, s.live?.effort ?? null, s.agentId) : null
+    },
+    transcriptPath: transcript,
+    parser: () => parse,
+    lastReply,
+    runningAgents: async () => 0,
+    followAgents: () => () => {},
+    agentFile: () => null,
+    readScreen: () => ({ working: null, mode: null, effort: null, prompt: null }),
+    readLine: () => ({ live: null, cwd: null }),
+    hookFile: (s) => join(STATE, `${s.id}.hooks.jsonl`),
+    readHook: () => ({}),
+    status: (sig) => sig.pending ? 'attention' : sig.state === 'working' ? 'working' : sig.state === 'idle' ? 'waiting' : null,
+    files: (s) => [transcript(s), join(STATE, `${s.id}.status`)]
+  }
+}

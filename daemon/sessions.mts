@@ -13,7 +13,7 @@ import type { IBufferLine } from '@xterm/headless'
 import * as pty from 'node-pty'
 import { type Account, EFFORT, expandHome, MODEL, pickAccount, startDefaults } from '../shared/accounts.mts'
 import { type AgentKind, agentOf, isAgentKind } from '../shared/agent-kind.mts'
-import type { DaemonEvent, PullRequest, Session, StartRequest, Status, TranscriptItem, WaitsOn } from '../shared/protocol.ts'
+import type { CodexDecision, DaemonEvent, PullRequest, Session, StartRequest, Status, TranscriptItem, WaitsOn } from '../shared/protocol.ts'
 import { AUTO_MODEL, type ModelPick } from '../shared/model-choice.mts'
 import { notesLine } from '../shared/clarify.mts'
 import { canDeliver, finished, helperNote, REPORT_READ } from '../shared/subsessions.mts'
@@ -60,10 +60,12 @@ import {
 } from '../shared/helpers.mts'
 import { commonDir, currentBranch, helperFacts, type HelperFacts, mainCheckout, pullRequest } from './git.mts'
 import { TaskList } from '../shared/tasks.mts'
-import type { AgentCli, Launch, Role, Signals } from './agent-cli.mts'
+import type { AgentCli, Launch, Role, SessionProcess, Signals } from './agent-cli.mts'
 import { agyCli, type AgyOptions } from './agy-cli.mts'
 import { askTitle, signedInDir } from './auto-title.mts'
 import { claudeCli, type ClaudeOptions } from './claude-cli.mts'
+import { codexCli } from './codex-agent.mts'
+import { appServerRuntime } from './codex-app-server.mts'
 import { CONFIG_DIR, SOCKET, STATE } from './state.mts'
 import { expandHome as expandHomeDir } from '../shared/paths.mts'
 import { follow, parseLines, readLines } from './transcript.mts'
@@ -201,7 +203,7 @@ export function sessionConfigDir(a: Account, home = homedir()): string | null {
 }
 
 interface Live {
-  pty: pty.IPty
+  pty: SessionProcess
   buffer: string
   listeners: Set<(data: string) => void>
   /** The same screen the user would see, to tell what the session waits for. */
@@ -356,7 +358,7 @@ export class Sessions {
   constructor(opts: Options, emit: (e: DaemonEvent) => void) {
     this.opts = opts
     this.emit = emit
-    this.clis = { claude: claudeCli(opts), agy: agyCli(opts) }
+    this.clis = { claude: claudeCli(opts), agy: agyCli(opts), codex: codexCli((env) => appServerRuntime(env, opts.mcp)) }
   }
 
   /** The CLI a session runs with. */
@@ -389,6 +391,10 @@ export class Sessions {
       // A restart calls off an archive the session asked for (see shared/self-archive.mts).
       s.archiveAfterTurn = stepArchive(s.archiveAfterTurn ?? null, { k: 'gone' })
       s.status = await this.readStatus(s.id)
+      if (s.agent === 'codex') {
+        s.codexApproval = null
+        s.ask = null
+      }
       // A prompt from before the restart is old news: only the next one can be owed a "your turn".
       await this.readPrompt(s, false)
       s.last = await this.cli(s).lastReply(s).catch(() => null)
@@ -1031,7 +1037,20 @@ export class Sessions {
   private spawn(s: Session, l: Launch, cols = 120, rows = 34): void {
     // Windows: node-pty's own ConPTY (conpty.dll and OpenConsole.exe), newer than the one built into Windows. With
     // the built-in one, processes on the CI runner did not exit after their sessions were killed.
-    const p = pty.spawn(l.command, l.args, { name: 'xterm-256color', cols, rows, cwd: s.dir, env: sessionEnv(process.env, l.env, s), useConptyDll: true })
+    const terminal = 'open' in l ? null : pty.spawn(l.command, l.args, {
+      name: 'xterm-256color', cols, rows, cwd: s.dir, env: sessionEnv(process.env, l.env, s), useConptyDll: true
+    })
+    const p = 'open' in l ? l.open(sessionEnv(process.env, {}, s), {
+      state: (state) => this.signal(s, { state }),
+      thread: (id) => this.setAgentId(s, id),
+      approval: (approval) => {
+        s.codexApproval = approval
+        s.ask = approval ? { title: approval.title, question: approval.reason, detail: approval.detail, kind: 'permission' } : null
+        this.signal(s, { pending: !!approval })
+        this.changed(s)
+        if (!approval) this.flushOutbox(s)
+      }
+    }) : terminal!
     // A little scrollback, so an exit keeps the lines above the last screen (see exitLines).
     const term = new headless.Terminal({ cols, rows, scrollback: 100, allowProposedApi: true })
     const sig: Signals = { state: null, pending: false, osc: null, prompt: false, children: 0, started: !!s.agentId }
@@ -1052,16 +1071,17 @@ export class Sessions {
       live.buffer = (live.buffer + d).slice(-SCROLLBACK)
       for (const l of live.listeners) l(d)
       term.write(d)
-      this.checkScreen(s, live)
+      if (terminal) this.checkScreen(s, live)
     })
     p.onExit(({ exitCode, signal }) => {
       clearTimeout(live.check)
-      if (process.platform === 'win32') releaseConpty(p)
+      if (process.platform === 'win32' && terminal) releaseConpty(terminal)
       this.dictations.get(s.id)?.dispose()
       this.dictations.delete(s.id)
       live.unfollow()
       if (this.live.get(s.id) === live) this.live.delete(s.id)
       s.ask = null
+      if (s.agent === 'codex') s.codexApproval = null
       const ours = live.stopping || this.stopping
       const done = (lines: string[]): void => {
         term.dispose()
@@ -1295,6 +1315,7 @@ export class Sessions {
     const pick = auto && this.opts.models && !req.manager ? (pre?.pick ?? (await this.opts.models.pick({ ...req, dir }, parent).catch(() => null))) : null
     const notes = pre?.notes ?? pick?.notes ?? []
     const agent: AgentKind = isAgentKind(req.agent) ? req.agent : pick ? pick.agent : parent ? agentOf(parent) : 'claude'
+    if (agent === 'codex' && parent) throw new Error('Codex is available for top-level sessions. Choose Claude Code or Antigravity for a helper.')
     const lead = parent ?? null
     // A lead from before leads read their repository's rules (or a plain session then): read them now, once.
     if (lead && lead.repoRules === undefined) lead.repoRules = await repoRules(lead.dir)
@@ -1308,7 +1329,8 @@ export class Sessions {
     const fromPick = pick && pick.agent === agent ? pick : null
     const asked = fromPick?.model ?? req.model ?? ''
     const model = MODEL.test(asked) ? asked : (fallback?.model ?? (agent === 'agy' ? (this.opts.agyModel ?? null) : null))
-    const effort = fromPick ? (fromPick.effort ?? fallback?.effort ?? null) : EFFORT.test(req.effort ?? '') ? req.effort! : (fallback?.effort ?? null)
+    const acceptedEffort = agent === 'codex' ? /^(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/ : EFFORT
+    const effort = fromPick ? (fromPick.effort ?? fallback?.effort ?? null) : acceptedEffort.test(req.effort ?? '') ? req.effort! : (fallback?.effort ?? null)
     const base = typeof req.base === 'string' && /^[\w./-]+$/.test(req.base) ? req.base : null
     const s: Session = {
       id,
@@ -1327,6 +1349,9 @@ export class Sessions {
       account: account?.id ?? null,
       configDir: account ? sessionConfigDir(account) : null,
       ...(agent === 'claude' ? {} : { agent, agentId: null }),
+      ...(agent === 'codex' && (model || effort)
+        ? { live: { model: model ?? '', modelName: model ?? '', effort, context: 0, window: 0 } }
+        : {}),
       ...(req.manager ? { manager: true } : {}),
       ...(pick ? { pick: { ...pick, agent, model, effort } } : {}),
       // Every session may lead helpers. Read once: a helper that edits the file later does not change its lead's rules.
@@ -1869,6 +1894,22 @@ export class Sessions {
     return { scrollback: live.buffer, detach: () => live.listeners.delete(onData) }
   }
 
+  approveCodex(s: Session, id: string, decision: CodexDecision): boolean {
+    return this.live.get(s.id)?.pty.approve?.(id, decision) ?? false
+  }
+
+  setCodexModel(s: Session, model: string, name: string, effort: string | null): void {
+    s.live = { model, modelName: name, effort, context: 0, window: 0 }
+    this.changed(s)
+  }
+
+  interrupt(s: Session): boolean {
+    const process = this.live.get(s.id)?.pty
+    if (!process?.interrupt) return false
+    process.interrupt()
+    return true
+  }
+
   input(s: Session, d: string): void {
     if (sends(d)) {
       this.cancelSelfArchive(s)
@@ -2083,7 +2124,7 @@ export class Sessions {
    * `held`: the caller keeps the text itself (helper notes) and hears of it instead. Both read the screen again
    * before the text and before its Enter, so the Enter can never pick an answer.
    */
-  say(s: Session, text: string, o: { unlessAsking?: boolean; held?: () => void } = {}): void {
+  say(s: Session, text: string, o: { unlessAsking?: boolean; held?: () => void; images?: string[] } = {}): void {
     const live = this.live.get(s.id)
     if (!live) throw new Error('session is not running')
     const gated = !!o.unlessAsking || !!o.held
@@ -2094,6 +2135,11 @@ export class Sessions {
     if (waiting?.length) {
       this.outbox.delete(s.id)
       return this.say(s, [...waiting.filter((t) => t !== text), text].join('\n\n'), o)
+    }
+    if (live.pty.submit) {
+      this.owe(s)
+      live.pty.submit(text, o.images)
+      return
     }
     // A process that just came up drops what is typed into it (seen with agy right after a resume). While the
     // user dictates, the Enter would send the words so far along with this.

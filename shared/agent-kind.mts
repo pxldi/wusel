@@ -1,9 +1,9 @@
-// The agent CLIs LARP can run a session with, and which of LARP's features each one has.
+// The agents LARP can run a session with, and which features each one has.
 // Shared by the daemon and the app: the app hides or marks what a session's CLI cannot do.
 
-export type AgentKind = 'claude' | 'agy'
+export type AgentKind = 'claude' | 'agy' | 'codex'
 
-export const AGENT_KINDS: AgentKind[] = ['claude', 'agy']
+export const AGENT_KINDS: AgentKind[] = ['claude', 'agy', 'codex']
 
 /**
  * Sessions from before agents were a choice have no `agent`: they all ran Claude Code. Tabs without a
@@ -11,11 +11,11 @@ export const AGENT_KINDS: AgentKind[] = ['claude', 'agy']
  */
 export const agentOf = (s?: { agent?: AgentKind | null } | null): AgentKind => s?.agent ?? 'claude'
 
-export const isAgentKind = (v: unknown): v is AgentKind => v === 'claude' || v === 'agy'
+export const isAgentKind = (v: unknown): v is AgentKind => v === 'claude' || v === 'agy' || v === 'codex'
 
-export const AGENT_NAMES: Record<AgentKind, string> = { claude: 'Claude Code', agy: 'Antigravity' }
+export const AGENT_NAMES: Record<AgentKind, string> = { claude: 'Claude Code', agy: 'Antigravity', codex: 'Codex' }
 /** The short name in running text ("Message Claude …"). `agy` is only the internal id, never shown. */
-export const AGENT_SHORT: Record<AgentKind, string> = { claude: 'Claude', agy: AGENT_NAMES.agy }
+export const AGENT_SHORT: Record<AgentKind, string> = { claude: 'Claude', agy: AGENT_NAMES.agy, codex: AGENT_NAMES.codex }
 
 export interface Features {
   /** Accounts from config.json (Claude config dirs); agy runs on its own login. */
@@ -65,12 +65,25 @@ export const FEATURES: Record<AgentKind, Features> = {
     usageMeter: true,
     turnStats: false,
     runInBackground: false
+  },
+  codex: {
+    accounts: false,
+    modelMenu: true,
+    compact: false,
+    autoCompact: false,
+    remoteControl: false,
+    slashCommands: false,
+    subagentCards: false,
+    usageMeter: false,
+    turnStats: true,
+    runInBackground: false
   }
 }
 
-/** What an agy session cannot do in LARP, in words for the app. */
+/** Agent-specific behavior and feature limits shown in the app. */
 export const UNSUPPORTED: Record<AgentKind, string[]> = {
   claude: [],
+  codex: ['Uses workspace-write permissions and shows approvals in the chat'],
   agy: [
     'A model or effort switch also becomes Antigravity’s default for new sessions (Antigravity saves /model)',
     'No Remote Control',

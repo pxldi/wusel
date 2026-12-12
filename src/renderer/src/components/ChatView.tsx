@@ -47,7 +47,7 @@ import { useReviews } from '@/lib/reviews'
 import { linkReviews, parseReviewHref } from '../../../../shared/review.mts'
 import { ReviewCardText, ReviewShowCard, useReviewCard } from './ReviewCard'
 import { ReviewChip } from './ReviewChip'
-import { openFile } from '@/lib/sidepanel'
+import { openDiff, openFile } from '@/lib/sidepanel'
 import { openLink } from '@/lib/browser'
 import { splitLocal } from '../../../../shared/browser.mts'
 import { hrefRef } from '../../../../shared/files.mts'
@@ -256,6 +256,13 @@ function Detail({ c }: { c: CallData }) {
   const res = c.result && (
     <pre className={['chat-pre', c.result.ok ? '' : 'text-[var(--bad-text)]'].join(' ')}>{c.result.text ? <Printed text={c.result.text} /> : '(no output)'}</pre>
   )
+  if (typeof c.args.patch === 'string') return (
+    <pre className="chat-pre chat-diff">{c.args.patch.split('\n').map((line, i) => (
+      <div key={i} className={line.startsWith('+') ? 'text-[var(--ok-text)]' : line.startsWith('-') ? 'text-[var(--bad-text)]' : undefined}>
+        {line || ' '}
+      </div>
+    ))}</pre>
+  )
   if (c.tool === 'Edit') return <Diff before={str(c.args.old_string)} after={str(c.args.new_string)} />
   if (c.tool === 'MultiEdit' && Array.isArray(c.args.edits))
     return (
@@ -352,14 +359,17 @@ function OpenInPanel({ c }: { c: CallData }) {
   const path = str(c.args.file_path ?? c.args.notebook_path)
   if (!session || !path) return null
   const line = typeof c.args.offset === 'number' && c.args.offset > 0 ? c.args.offset : null
+  const changed = c.result?.ok && typeof c.args.diff_path === 'string' ? c.args.diff_path : null
+  const label = changed ? 'Open in Changes' : 'Open in the side panel'
   return (
-    <Hint label="Open in the side panel">
+    <Hint label={label}>
       <span
         role="button"
-        aria-label="Open in the side panel"
+        aria-label={label}
         onClick={(e) => {
           e.stopPropagation()
-          openFile(session, path, line)
+          if (changed) openDiff(session, changed)
+          else openFile(session, path, line)
         }}
         className="grid size-5 shrink-0 place-items-center rounded text-fg-3 opacity-0 transition-opacity group-hover:opacity-70 hover:!opacity-100 hover:text-fg"
       >

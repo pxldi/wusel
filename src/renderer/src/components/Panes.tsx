@@ -118,7 +118,7 @@ import { agentOf, AGENT_SHORT, FEATURES } from "../../../../shared/agent-kind.mt
 import { failedExit } from "../../../../shared/exit.mts";
 import { CONTINUE_TEXT } from "../../../../shared/blocked.mts";
 import { SELF_ARCHIVED_LINE } from "../../../../shared/self-archive.mts";
-import { AgentTag, AgyModelSwitch, useAgents } from "./AgentBits";
+import { AgentTag, AgyModelSwitch, CodexModelMenu, useAgents } from "./AgentBits";
 import { AgentView } from "./AgentView";
 import { AgentMark } from "./AgentCard";
 import { useAgents as useSessionAgents } from "@/lib/agents";
@@ -137,7 +137,7 @@ import {
 } from "@/lib/terms";
 import { onTicketContext, ticketContext } from "@/lib/ticketctx";
 import { TicketContext } from "@/lib/tickets";
-import { clearQuotes, onQuoteAdded, useQuotes } from "@/lib/quotes";
+import { clearQuotes, onQuoteAdded, removeQuote, useQuotes } from "@/lib/quotes";
 import { withQuotes } from "../../../../shared/quotes.mts";
 import { QuoteChips } from "./Quotes";
 import { useTranscript } from "@/lib/transcripts";
@@ -951,6 +951,7 @@ function ChatPane({
   );
   const [dropping, setDropping] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const sendingCodex = useRef(false);
   // Text quoted from the chat, sent as blockquotes in front of the next message.
   const quotes = useQuotes(s.id);
   useEffect(() => onQuoteAdded(s.id, () => input.current?.focus()), [s.id]);
@@ -994,11 +995,12 @@ function ChatPane({
       ? text.slice(1).toLowerCase()
       : null;
   useEffect(() => {
-    if (slash != null && !cmds)
+    if (slash != null && !cmds && agent !== "codex")
       void window.larp.commands(s.dir, agent).then(setCmds);
   }, [slash, cmds, s.dir, agent]);
-  const agyModels =
-    useAgents(agent === "agy").find((a) => a.kind === "agy")?.models ?? [];
+  const catalog = useAgents(agent === "agy" || agent === "codex");
+  const agyModels = catalog.find((a) => a.kind === "agy")?.models ?? [];
+  const codexModels = catalog.find((a) => a.kind === "codex")?.models ?? [];
   const matches = useMemo(() => {
     if (slash == null || !cmds) return [];
     const starts = cmds.filter((c) => c.name.toLowerCase().startsWith(slash));
@@ -1015,7 +1017,7 @@ function ChatPane({
     input.current?.focus();
   };
   useEffect(() => {
-    if (!running || !active) return;
+    if (!running || !active || agent === "codex") return;
     // The mode line is hidden while a prompt is up: keep the last one seen.
     const update = (): void =>
       setLive((prev) => {
@@ -1076,13 +1078,28 @@ function ChatPane({
     () =>
       running
         ? [
-            ...shownWaiting(items, midTurn, now).map((w) => ({ id: w.id, text: w.text, images: [] as string[] })),
+            ...shownWaiting(items, midTurn, now).map((w) => ({ id: w.id, text: w.text, images: w.images ?? [] })),
             ...left.filter((x) => x.queued).map((x) => ({ id: x.id, text: x.shown ?? x.text, images: x.images })),
           ]
         : [],
     [running, items, midTurn, now, left],
   );
-  const ask = running ? live.prompt : null;
+  const codexAsk = useMemo((): ScreenState["prompt"] => {
+    const approval = s.codexApproval;
+    if (!approval) return null;
+    return {
+      title: approval.title,
+      body: [approval.cwd, ...approval.detail.split("\n")].filter((line): line is string => !!line),
+      question: "Allow this action?",
+      reason: approval.reason,
+      choices: ["Allow", "Decline"].map((label, i) => ({
+        i, label, n: String(i + 1), desc: null, checked: null, other: false, submit: false
+      })),
+      cursor: 1,
+      multi: false
+    };
+  }, [s.codexApproval]);
+  const ask = running ? agent === "codex" ? codexAsk : live.prompt : null;
   // What the card shows: the prompt, and for a moment after it went, the last one. Claude Code's screen drops a
   // prompt for a draw or two while it redraws; the card stays through that instead of going and coming back. Keys
   // and clicks go by `ask` only, so nothing reaches a CLI that no longer asks. My own answer lets it go at once.
@@ -1186,6 +1203,13 @@ function ChatPane({
     }
   };
 
+  const decideCodex = (decision: "accept" | "decline"): void => {
+    if (!s.codexApproval) return;
+    void window.larp.approveCodex(s.id, s.codexApproval.id, decision).catch((error: Error) => {
+      toast.error("Could not send the approval decision", { description: error.message });
+    });
+  };
+
   const answer = (c: Choice): void => {
     if (!ask) return;
     answered.current = performance.now();
@@ -1194,6 +1218,10 @@ function ChatPane({
     if (!ask.multi || c.submit || c.other) setHi(null);
     // A tick and "type your own" without text keep the card: nothing to show as picked.
     if (!(ask.multi && !c.submit && !c.other) && !(c.other && !text.trim())) setPicked(c.i);
+    if (agent === "codex") {
+      decideCodex(c.i === 0 ? "accept" : "decline");
+      return;
+    }
     if (c.other) {
       const t = text.trim();
       if (!t) {
@@ -1208,12 +1236,19 @@ function ChatPane({
     void keys(s.id, keysForPrompt(ask, c));
   };
 
+  const stop = (): void => {
+    if (agent === "codex") void window.larp.interrupt(s.id).catch((error: Error) => {
+      toast.error("Could not stop the Codex turn", { description: error.message });
+    });
+    else key(s.id, "\x1b");
+  };
+
   const sendButton =
     busy && !text.trim() && !atts.length && !quotes.length ? (
       <motion.button
         layoutId={`send-${s.id}`}
         transition={getPref("zen") ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 40 }}
-        onClick={() => key(s.id, "\x1b")}
+        onClick={stop}
         aria-label="Stop"
         className="ml-0.5 grid size-8 place-items-center rounded-xl border border-line-strong text-fg-2 transition-colors hover:bg-surface hover:text-fg"
       >
@@ -1265,6 +1300,19 @@ function ChatPane({
     // A dialog of Claude Code's own takes keys too: the text stays in the composer until it closes.
     if (form || dialog) {
       toast("Claude Code shows a dialog: answer it first");
+      return;
+    }
+    if (agent === "codex") {
+      if (sendingCodex.current) return;
+      sendingCodex.current = true;
+      void window.larp.say(s.id, t, atts).then(() => {
+        if (input.current?.value === text) setText("");
+        atts.forEach(pictures.remove);
+        setCtx((current) => current.filter((k) => !ctx.includes(k)));
+        quotes.forEach((q) => removeQuote(s.id, q.id));
+      }).catch((error: Error) => {
+        toast.error("Could not send the Codex message", { description: error.message });
+      }).finally(() => { sendingCodex.current = false; });
       return;
     }
     void submit(s.id, t, atts);
@@ -1375,7 +1423,7 @@ function ChatPane({
                 items={items}
                 word={live.working}
                 busy={busy}
-                onStop={() => key(s.id, "\x1b")}
+                onStop={stop}
                 session={can.runInBackground ? s.id : null}
               />
             )
@@ -1406,7 +1454,8 @@ function ChatPane({
                 onCancel={() => {
                   if (!ask) return;
                   answered.current = performance.now();
-                  key(s.id, "\x1b");
+                  if (agent === "codex") decideCodex("decline");
+                  else key(s.id, "\x1b");
                 }}
                 typed={text}
                 hi={ask ? hi : null}
@@ -1571,7 +1620,7 @@ function ChatPane({
                       send();
                     } else if (e.key === "Escape" && (busy || ask)) {
                       if (ask) answered.current = performance.now();
-                      key(s.id, "\x1b");
+                      stop();
                     }
                   }}
                   rows={1}
@@ -1612,6 +1661,19 @@ function ChatPane({
                   onEffort={(e) =>
                     void submit(s.id, `/effort ${e}`, [])
                   }
+                />
+              ) : agent === "codex" ? (
+                <CodexModelMenu
+                  quiet
+                  models={codexModels}
+                  model={s.live?.model || null}
+                  effort={s.live?.effort ?? null}
+                  onPick={(choice, level) => {
+                    const model = choice ?? codexModels.find((entry) => entry.isDefault)?.id ?? codexModels[0]?.id;
+                    if (model) void window.larp.setCodexModel(s.id, model, level).catch((error: Error) => {
+                      toast.error("Could not change the Codex model", { description: error.message });
+                    });
+                  }}
                 />
               ) : (
                 <ModelMenu

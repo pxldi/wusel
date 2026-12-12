@@ -105,8 +105,8 @@ export function CodexModelMenu({ models, model, effort, onPick, quiet, onClosed 
   quiet?: boolean
   onClosed?: () => void
 }) {
-  const preferred = models.find((m) => m.isDefault) ?? models[0]
-  const selected = models.find((m) => m.id === model) ?? preferred
+  // The provider catalog's recommendation can differ from the profile's config.toml.
+  const selected = models.find((m) => m.id === model)
   const level = selected?.efforts?.includes(effort ?? '') ? effort : selected?.defaultEffort
   return (
     <Popover.Root>

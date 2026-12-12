@@ -26,6 +26,7 @@ export interface Form {
   effort: string
   /** agy: a slug from `agy models`, null for agy's own default. */
   agyModel: string | null
+  codexProfile?: string
   codexModel?: string | null
   codexEffort?: string | null
   account: string | null
@@ -66,6 +67,7 @@ export function startRequest(f: Form): { req: StartRequest; send: { text: string
     name: typed ?? (f.key ? undefined : first.name),
     // That name is only the prompt's first words: the daemon may give the session a better title.
     autoName: !typed && !f.key && first.name ? true : undefined,
+    ...(f.agent === 'codex' && f.codexProfile ? { codexProfile: f.codexProfile } : {}),
     ...(f.key ? { key: f.key, worktree: f.dir != null && f.worktree, title: f.title ?? undefined } : {}),
     ...(claude && f.model === AUTO_MODEL
       ? // Auto: the daemon picks model and effort, and the agent too (Settings → Agents → Model choice).
@@ -96,6 +98,7 @@ export interface Last {
   agyModel?: string | null
   /** The daemon config's agyModel when `agyModel` was picked. */
   agyBase?: string | null
+  codexProfile?: string
   codexModel?: string | null
   codexEffort?: string | null
   codexBase?: Pick<CodexDefaults, 'model' | 'effort'>
@@ -126,7 +129,7 @@ export function lastOf(f: Form, base: { model: string; effort: string }, agyBase
     account: f.account,
     agyModel: f.agyModel,
     agyBase,
-    ...(f.agent === 'codex' ? { codexModel: f.codexModel, codexEffort: f.codexEffort, ...(codexBase ? { codexBase: { model: codexBase.model, effort: codexBase.effort } } : {}) } : {})
+    ...(f.agent === 'codex' ? { ...(f.codexProfile ? { codexProfile: f.codexProfile } : {}), codexModel: f.codexModel, codexEffort: f.codexEffort, ...(codexBase && !f.codexProfile ? { codexBase: { model: codexBase.model, effort: codexBase.effort } } : {}) } : {})
   }
 }
 

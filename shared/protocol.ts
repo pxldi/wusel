@@ -51,6 +51,7 @@
 // WS     /sessions/:id/agents/:agentId/transcript   the same for one subagent
 
 import type { Account } from './accounts.mts'
+import type { CodexProfile } from './codex-profiles.mts'
 import type { BestAccount } from './usage-forecast.mts'
 import type { AgentKind } from './agent-kind.mts'
 import type { NameFrom } from './auto-title.mts'
@@ -81,6 +82,8 @@ export interface CodexApproval {
 
 export interface Session {
   id: string
+  /** Named Codex account and canonical state directory at the time this session started. */
+  codexProfile?: CodexProfile
   /** Free label, e.g. a ticket key; several sessions may share one. */
   key: string | null
   name: string
@@ -307,6 +310,8 @@ export interface Worktree {
 
 export interface StartRequest {
   dir: string
+  /** Codex profile ID from Settings. The implicit default inherits the daemon’s Codex login. */
+  codexProfile?: string
   /** Account id; default: the parent's, else the one last used in this repo (see pickAccount). */
   account?: string
   /** Started by another session (LARP MCP server). */
@@ -461,6 +466,8 @@ export interface DaemonConfig {
   agyModel: string | null
   /** Defaults for new and resumed Codex sessions. */
   codex?: CodexDefaults
+  /** The inherited default followed by the named profiles in Settings. */
+  codexProfiles?: CodexProfile[]
   accounts: Account[]
   /** The permission mode helpers start in, the merge gate's rule, standing approvals. */
   helperMode: HelperMode

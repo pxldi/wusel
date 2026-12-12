@@ -995,16 +995,28 @@ function ChatPane({
     can.slashCommands && (agent === "codex" ? /^[$/][\w:-]*$/ : /^\/[\w:-]*$/).test(text)
       ? text.slice(1).toLowerCase()
       : null;
-  useEffect(() => { setCmds(null); }, [s.dir, agent]);
+  useEffect(() => { setCmds(null); }, [s.id, s.dir, agent]);
   useEffect(() => {
     if (slash == null || cmds) return;
     let current = true;
-    void window.larp.commands(s.dir, agent).then((list) => { if (current) setCmds(list); }, () => { if (current) setCmds([]); });
+    void window.larp.commands(s.dir, agent, s.codexProfile ? s.id : undefined).then((list) => { if (current) setCmds(list); }, () => { if (current) setCmds([]); });
     return () => { current = false; };
-  }, [slash, cmds, s.dir, agent]);
+  }, [slash, cmds, s.id, s.dir, agent]);
   const catalog = useAgents(agent === "agy" || agent === "codex");
   const agyModels = catalog.find((a) => a.kind === "agy")?.models ?? [];
-  const codexModels = catalog.find((a) => a.kind === "codex")?.models ?? [];
+  const [profileCatalog, setProfileCatalog] = useState<{ session: string; models: (typeof agyModels) } | null>(null);
+  useEffect(() => {
+    if (!s.codexProfile) return;
+    let current = true;
+    void window.larp.codexModels(null, s.id).then(
+      (models) => { if (current) setProfileCatalog({ session: s.id, models }); },
+      () => { if (current) setProfileCatalog({ session: s.id, models: [] }); }
+    );
+    return () => { current = false; };
+  }, [s.id, s.codexProfile?.home]);
+  const codexModels = s.codexProfile
+    ? profileCatalog?.session === s.id ? profileCatalog.models : []
+    : catalog.find((a) => a.kind === "codex")?.models ?? [];
   const matches = useMemo(() => {
     if (slash == null || !cmds) return [];
     const commands = agent === "codex" ? cmds.filter((c) => (c.source === "skill") === (commandPrefix === "$")) : cmds;

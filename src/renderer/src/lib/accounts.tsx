@@ -40,7 +40,8 @@ export function useAccounts(): Account[] {
 }
 
 /** The account's name for a session, or null when there is only one account to run on. */
-export function accountName(s: Pick<Session, 'account'> | undefined, accounts: Account[]): string | null {
+export function accountName(s: Pick<Session, 'account' | 'codexProfile'> | undefined, accounts: Account[]): string | null {
+  if (s?.codexProfile) return s.codexProfile.name
   if (!s?.account || accounts.length < 2) return null
   return accounts.find((a) => a.id === s.account)?.name ?? s.account
 }

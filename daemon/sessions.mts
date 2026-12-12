@@ -65,6 +65,8 @@ import { agyCli, type AgyOptions } from './agy-cli.mts'
 import { askTitle, signedInDir } from './auto-title.mts'
 import { claudeCli, type ClaudeOptions } from './claude-cli.mts'
 import { codexCli } from './codex-agent.mts'
+import { assertCodexSessionHome, codexProfileEnv } from './codex-profiles.mts'
+import { DEFAULT_CODEX_PROFILE, type CodexProfile } from '../shared/codex-profiles.mts'
 import { appServerRuntime } from './codex-app-server.mts'
 import { CONFIG_DIR, SOCKET, STATE } from './state.mts'
 import { expandHome as expandHomeDir } from '../shared/paths.mts'
@@ -85,6 +87,7 @@ export interface Options extends ClaudeOptions, AgyOptions {
   codex?: CodexDefaults
   /** The accounts in config.json, read at every start so an edit needs no restart. */
   accounts: () => Promise<Account[]>
+  codexProfile?: (id: string) => Promise<CodexProfile>
   /** Branch and pull request lookups (tests pass fakes; the default asks git and gh). */
   git?: {
     branch: (dir: string) => Promise<string | null>
@@ -1042,7 +1045,7 @@ export class Sessions {
     const terminal = 'open' in l ? null : pty.spawn(l.command, l.args, {
       name: 'xterm-256color', cols, rows, cwd: s.dir, env: sessionEnv(process.env, l.env, s), useConptyDll: true
     })
-    const p = 'open' in l ? l.open(sessionEnv(process.env, {}, s), {
+    const p = 'open' in l ? l.open(codexProfileEnv(sessionEnv(process.env, {}, s), s.codexProfile?.home), {
       state: (state) => this.signal(s, { state }),
       thread: (id) => this.setAgentId(s, id),
       approval: (approval) => {
@@ -1324,6 +1327,10 @@ export class Sessions {
     const notes = pre?.notes ?? pick?.notes ?? []
     const agent: AgentKind = isAgentKind(req.agent) ? req.agent : pick ? pick.agent : parent ? agentOf(parent) : 'claude'
     if (agent === 'codex' && parent) throw new Error('Codex is available for top-level sessions. Choose Claude Code or Antigravity for a helper.')
+    const profileId = req.codexProfile
+    if (profileId !== undefined && (agent !== 'codex' || typeof profileId !== 'string' || !profileId)) throw new Error('Choose a Codex profile only for a Codex session')
+    const codexProfile = profileId && profileId !== DEFAULT_CODEX_PROFILE.id ? await this.opts.codexProfile?.(profileId) : undefined
+    if (profileId && profileId !== DEFAULT_CODEX_PROFILE.id && !codexProfile) throw new Error('No such Codex profile')
     const lead = parent ?? null
     // A lead from before leads read their repository's rules (or a plain session then): read them now, once.
     if (lead && lead.repoRules === undefined) lead.repoRules = await repoRules(lead.dir)
@@ -1333,7 +1340,7 @@ export class Sessions {
     const fromPrompt = req.prompt && !req.prompt.startsWith('/') ? title(req.prompt) : null
     const name = req.name ?? req.key ?? fromPrompt ?? dir.split('/').pop()!
     // A start that names no model gets its account's default, else config.json's (startDefaults).
-    const fallback = agent === 'claude' ? startDefaults({ model: this.opts.model, effort: this.opts.effort, accounts }, account?.id) : agent === 'codex' ? this.opts.codex ?? null : null
+    const fallback = agent === 'claude' ? startDefaults({ model: this.opts.model, effort: this.opts.effort, accounts }, account?.id) : agent === 'codex' && !codexProfile ? this.opts.codex ?? null : null
     const fromPick = pick && pick.agent === agent ? pick : null
     const asked = fromPick?.model ?? req.model ?? ''
     const model = MODEL.test(asked) ? asked : (fallback?.model ?? (agent === 'agy' ? (this.opts.agyModel ?? null) : null))
@@ -1356,6 +1363,7 @@ export class Sessions {
       parent: req.parent ?? null,
       account: account?.id ?? null,
       configDir: account ? sessionConfigDir(account) : null,
+      ...(codexProfile ? { codexProfile: { ...codexProfile } } : {}),
       ...(agent === 'claude' ? {} : { agent, agentId: null }),
       ...(agent === 'codex' && (model || effort)
         ? { live: { model: model ?? '', modelName: model ?? '', effort, context: 0, window: 0 } }
@@ -1872,6 +1880,7 @@ export class Sessions {
     const old = this.live.get(s.id)
     if (old?.stopping) await new Promise<void>((ok) => (old.pty.onExit(() => ok()), setTimeout(ok, 4000)))
     if (this.live.has(s.id)) return s
+    await assertCodexSessionHome(s.codexProfile)
     // A resumed claude sits at its prompt: my turn, whatever the last status was.
     await writeFile(join(STATE, `${s.id}.status`), 'waiting')
     // In memory too: at daemon start the file watcher is not up yet, and a lead marked working would hold its notes.

@@ -1,7 +1,7 @@
 // Between the LARP app's main process and its window.
 import type { Daily } from './daily.mts'
 import type { AccountUsage } from './accounts.mts'
-import type { NoFolder } from './setup.ts'
+import type { CodexAccountStatus, NoFolder } from './setup.ts'
 import type { AccountChoice, AgentInfo, CheckResult, CodexDecision, DaemonConfig, DaemonEvent, HelperFacts, SearchHit, Session, StartRequest, TranscriptItem, UndoStep, VoiceCheck } from './protocol.ts'
 import type { Project, ProjectColor, ProjectPatch } from './projects.mts'
 import type { Result } from './session-tools.mts'
@@ -95,6 +95,8 @@ export interface AgentApi {
   /** Interrupt the current SDK turn and keep the session open. */
   interrupt(id: string): Promise<void>
   approveCodex(id: string, approval: string, decision: CodexDecision): Promise<void>
+  codexModels(profile: string | null, session?: string): Promise<AgentInfo['models']>
+  codexAccount(profile: string, fresh?: boolean): Promise<CodexAccountStatus>
   setCodexModel(id: string, model: string, effort: string | null): Promise<Session>
   compactCodex(id: string): Promise<void>
   /** Open Claude Code's /permissions on its "Recently blocked" tab; false when it could not (a prompt or a turn is up). */
@@ -151,7 +153,7 @@ export interface AgentApi {
   onTranscript(cb: (id: string, items: TranscriptItem[]) => void): () => void
   /** Prompts and answers in all sessions that contain `q`. */
   search(q: string): Promise<SearchHit[]>
-  commands(dir: string, agent?: 'claude' | 'agy' | 'codex'): Promise<{ name: string; description: string; source: 'skill' | 'command' | 'built-in' }[]>
+  commands(dir: string, agent?: 'claude' | 'agy' | 'codex', session?: string): Promise<{ name: string; description: string; source: 'skill' | 'command' | 'built-in' }[]>
   /** Ticket titles of all boards by key, and each key prefix's ticket URL (with `{key}`). */
   tickets(): Promise<{ links: Record<string, string>; tickets: Record<string, { summary: string; status: string }> }>
   onTickets(cb: () => void): () => void

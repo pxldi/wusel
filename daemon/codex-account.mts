@@ -1,13 +1,13 @@
 // Codex owns the login. LARP reads only the readiness status and plan limits from its App Server.
 import { createRequire } from 'node:module'
 import type { AccountUsage, UsageWindow } from '../shared/accounts.mts'
-import { AGENT_NAMES } from '../shared/agent-kind.mts'
+import { DEFAULT_CODEX_PROFILE, codexProfileUsageId, type CodexProfile } from '../shared/codex-profiles.mts'
+import { codexProfileEnv } from './codex-profiles.mts'
 import type { CodexAccountStatus } from '../shared/setup.ts'
 import { withCodexAppServer } from './codex-app-server.mts'
 
 const require = createRequire(import.meta.url)
 const TTL = 60_000
-const identity = { id: '@codex', name: AGENT_NAMES.codex, provider: 'codex' } as const
 
 type AccountRead = { account: { type: string } | null; requiresOpenaiAuth: boolean }
 type Window = { usedPercent: number; windowDurationMins: number | null; resetsAt: number | null }
@@ -52,22 +52,26 @@ export function mapCodexLimits(reply: LimitsRead): UsageWindow[] {
   return windows
 }
 
-let accountCheck: { at: number; answer: Promise<CodexAccountStatus> } | null = null
-let quota: { at: number; answer: Promise<AccountUsage | null> } | null = null
+const accountChecks = new Map<string | null, { at: number; answer: Promise<CodexAccountStatus> }>()
+const quotas = new Map<string, { at: number; home: string | null; name: string; answer: Promise<AccountUsage | null> }>()
 
-export function codexAccountStatus(fresh = false, now = Date.now()): Promise<CodexAccountStatus> {
+export function codexAccountStatus(fresh = false, profile: CodexProfile = DEFAULT_CODEX_PROFILE, now = Date.now()): Promise<CodexAccountStatus> {
+  const accountCheck = accountChecks.get(profile.home)
+  if (fresh) quotas.delete(profile.id)
   if (accountCheck && !fresh && now - accountCheck.at < TTL) return accountCheck.answer
   if (!bundled()) return Promise.resolve({ found: false, loggedIn: null })
   const answer = withCodexAppServer(async (app) => {
     const { account, requiresOpenaiAuth } = await app.request<AccountRead>('account/read', { refreshToken: false })
     return { found: true, loggedIn: account ? true : requiresOpenaiAuth ? false : null }
-  }).catch(() => ({ found: true, loggedIn: null }))
-  accountCheck = { at: now, answer }
+  }, codexProfileEnv(process.env, profile.home)).catch(() => ({ found: true, loggedIn: null }))
+  accountChecks.set(profile.home, { at: now, answer })
   return answer
 }
 
-export function codexUsage(now = Date.now()): Promise<AccountUsage | null> {
-  if (quota && now - quota.at < TTL) return quota.answer
+export function codexUsage(profile: CodexProfile = DEFAULT_CODEX_PROFILE, now = Date.now()): Promise<AccountUsage | null> {
+  const quota = quotas.get(profile.id)
+  if (quota && quota.home === profile.home && quota.name === profile.name && now - quota.at < TTL) return quota.answer
+  const identity = { id: codexProfileUsageId(profile.id), name: profile.name, provider: 'codex' } as const
   if (!bundled()) return Promise.resolve(null)
   const base = { account: identity, updatedAt: new Date(now).toISOString() }
   const unavailable = { ...base, updatedAt: null, windows: [], problem: 'Usage not available' }
@@ -76,7 +80,7 @@ export function codexUsage(now = Date.now()): Promise<AccountUsage | null> {
     if (account?.type !== 'chatgpt') return null
     const windows = mapCodexLimits(await app.request<LimitsRead>('account/rateLimits/read', {}))
     return windows.length ? { ...base, windows, problem: null } : unavailable
-  }).catch(() => unavailable)
-  quota = { at: now, answer }
+  }, codexProfileEnv(process.env, profile.home)).catch(() => unavailable)
+  quotas.set(profile.id, { at: now, home: profile.home, name: profile.name, answer })
   return answer
 }

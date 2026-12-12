@@ -12,7 +12,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import type { Session, StartRequest } from '../../../../shared/protocol'
 import { PictureStrip, pastedFiles, sendWhenReady, usePictureFiles } from './Pictures'
 import { type Account, startDefaults } from '../../../../shared/accounts.mts'
-import type { AccountChoice, DaemonConfig } from '../../../../shared/protocol'
+import { DEFAULT_CODEX_PROFILE } from '../../../../shared/codex-profiles.mts'
+import type { AccountChoice, AgentInfo, DaemonConfig } from '../../../../shared/protocol'
 import { base, branchFor, home } from '@/lib/session'
 import { ModelMenu } from './ComposerMenus'
 import { AgentMark, AgyModelMenu, CodexModelMenu, Unsupported, useAgents } from './AgentBits'
@@ -76,6 +77,8 @@ export function NewSession({
   const [own, setOwn] = useState(true)
   const [agent, setAgent] = useState<AgentKind>('claude')
   const [agyModel, setAgyModel] = useState<string | null>(null)
+  const [profileId, setProfileId] = useState(DEFAULT_CODEX_PROFILE.id)
+  const [profileCatalog, setProfileCatalog] = useState<{ id: string; models: AgentInfo['models'] } | null>(null)
   const [codexModel, setCodexModel] = useState<string | null>(null)
   const [codexEffort, setCodexEffort] = useState<string | null>(null)
   const [codexByHand, setCodexByHand] = useState(false)
@@ -131,8 +134,11 @@ export function NewSession({
     setPicked(null)
     setBusy(false)
     setAgent(last.agent ?? 'claude')
-    setCodexModel(last.codexModel ?? null)
-    setCodexEffort(last.codexEffort ?? null)
+    setProfileId(last.codexProfile ?? DEFAULT_CODEX_PROFILE.id)
+    setProfileCatalog(null)
+    setCfg(null)
+    setCodexModel(last.codexProfile ? null : last.codexModel ?? null)
+    setCodexEffort(last.codexProfile ? null : last.codexEffort ?? null)
     setCodexByHand(false)
     setModelByHand(false)
     setAgyByHand(false)
@@ -141,10 +147,14 @@ export function NewSession({
     setCheck(held ? { id: null, questions: held } : null)
     setAnswers(held ? held.map(() => '') : [])
     setPhase(held ? 'questions' : 'form')
+    let alive = true
     void window.larp.config().then((c) => {
+      if (!alive) return
       setCfg(c)
+      setProfileId((id) => c.codexProfiles?.some((p) => p.id === id) ? id : DEFAULT_CODEX_PROFILE.id)
       setAskFirst(c.modelChoice?.ask?.newSession ?? true)
-    })
+    }).catch(() => {})
+    return () => { alive = false }
   }, [open])
   // The place it opened with (a project's or group's "+", a proposal), else the last start's; a ticket's comes below.
   // Again once the folder checks are back, so a remembered folder that is gone is not kept.
@@ -203,6 +213,30 @@ export function NewSession({
   }, [open, where, key])
 
   const claude = agent === 'claude'
+  const profiles = cfg?.codexProfiles ?? [DEFAULT_CODEX_PROFILE]
+  const profile = profiles.find((p) => p.id === profileId)
+  const namedProfile = profileId !== DEFAULT_CODEX_PROFILE.id
+  useEffect(() => {
+    if (!open || agent !== 'codex' || !namedProfile || !profile) return
+    let alive = true
+    void window.larp.codexModels(profile.id).then(
+      (models) => { if (alive) setProfileCatalog({ id: profile.id, models }) },
+      () => { if (alive) setProfileCatalog({ id: profile.id, models: [] }) }
+    )
+    return () => { alive = false }
+  }, [open, agent, namedProfile, profile?.id, profile?.home])
+  const codexModels = namedProfile
+    ? profileCatalog?.id === profileId ? profileCatalog.models : []
+    : agents.find((a) => a.kind === 'codex')?.models ?? []
+  const chooseProfile = (id: string): void => {
+    if (profileId === id) return
+    setProfileId(id)
+    setProfileCatalog(null)
+    setCodexModel(null)
+    setCodexEffort(null)
+    setCodexByHand(false)
+  }
+
   const account = picked === BEST ? (best?.id ?? suggested) : (picked ?? suggested)
   const defaults = cfg ? startDefaults(cfg, account) : null
   // The account's default model and effort, or the last ones picked for it, until a model is picked by hand here.
@@ -217,13 +251,21 @@ export function NewSession({
     setAgyModel(agyModelFrom(readLast(), cfg.agyModel))
   }, [open, cfg, agyByHand])
   useEffect(() => {
-    if (!open || !cfg?.codex || codexByHand) return
+    if (!open || !cfg || codexByHand) return
     const last = readLast()
+    if (namedProfile) {
+      const match = profileCatalog?.id === profileId && last.codexProfile === profileId
+        ? profileCatalog.models.find((m) => m.id === last.codexModel) : undefined
+      setCodexModel(match?.id ?? null)
+      setCodexEffort(match?.efforts?.includes(last.codexEffort ?? '') ? last.codexEffort ?? null : null)
+      return
+    }
     const base = cfg.codex
-    const same = last.codexBase?.model === base.model && last.codexBase?.effort === base.effort
+    if (!base) return
+    const same = !last.codexProfile && last.codexBase?.model === base.model && last.codexBase?.effort === base.effort
     setCodexModel(same ? last.codexModel ?? base.model : base.model)
     setCodexEffort(same ? last.codexEffort ?? base.effort : base.effort)
-  }, [open, cfg?.codex, codexByHand])
+  }, [open, cfg, profileId, profileCatalog, codexByHand])
   const shownName = name ?? autoName(prompt, key)
   const form = (nf: string): Form => ({
     dir,
@@ -238,6 +280,7 @@ export function NewSession({
     model,
     effort,
     agyModel,
+    codexProfile: namedProfile ? profileId : undefined,
     codexModel,
     codexEffort,
     account
@@ -260,7 +303,7 @@ export function NewSession({
     }
   }
   const submit = async (): Promise<void> => {
-    if (!where) return
+    if (!where || (agent === 'codex' && namedProfile && !profile)) return
     if (phase === 'questions') return answer(true)
     // Start while the brief is read: the answer no longer matters, the session starts as it is.
     if (phase === 'reading') {
@@ -498,7 +541,23 @@ export function NewSession({
               )}
             </Menu>
 
-            <Menu
+            {agent === 'codex' ? (
+              <Menu label="Codex profile" icon={<UserRound size={13} className="shrink-0 text-fg-3" />}
+                value={profile?.name ?? 'Loading…'} onClosed={refocus} width={280}
+                disabled={profiles.length < 2 ? 'Add named Codex profiles in Settings → Accounts' : null}>
+                {(close) => <div className="p-1.5">
+                  {profiles.map((p) => (
+                    <Item key={p.id} on={p.id === profileId} onClick={() => (chooseProfile(p.id), close())}>
+                      <UserRound size={14} className={p.id === profileId ? 'text-brand' : 'text-fg-3'} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-medium">{p.name}</span>
+                        <span className="block truncate text-[11px] text-fg-3">{p.home ?? 'Default Codex login'}</span>
+                      </span>
+                    </Item>
+                  ))}
+                </div>}
+              </Menu>
+            ) : <Menu
               label="Account"
               icon={<UserRound size={13} className="shrink-0 text-fg-3" />}
               value={claude ? accountName : 'Own login'}
@@ -528,7 +587,7 @@ export function NewSession({
                   ))}
                 </div>
               )}
-            </Menu>
+            </Menu>}
 
               <div className="min-w-0">
                 {claude ? (
@@ -551,7 +610,7 @@ export function NewSession({
                   />
                 ) : (
                   <CodexModelMenu
-                    models={agents.find((a) => a.kind === 'codex')?.models ?? []}
+                    models={codexModels}
                     model={codexModel}
                     effort={codexEffort}
                     onPick={(next, level) => { setCodexModel(next); setCodexEffort(level); setCodexByHand(true) }}
@@ -681,7 +740,7 @@ export function NewSession({
           <button
             data-start
             onClick={() => void (asking ? answer(true) : submit())}
-            disabled={!where || (busy && phase !== 'reading')}
+            disabled={!where || (busy && phase !== 'reading') || (agent === 'codex' && namedProfile && !profile)}
             className="flex h-8 w-[104px] items-center justify-center gap-1.5 rounded-lg bg-fg text-[12.5px] font-medium text-[var(--bg)] transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <Play size={13} /> {phase === 'reading' ? 'Start now' : busy ? (claude && model === AUTO_MODEL ? 'Picking …' : 'Starting …') : 'Start'}

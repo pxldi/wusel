@@ -171,11 +171,11 @@ async function listSkills(client: Pick<AppServer, 'request'>, cwd?: string): Pro
   return result.data.flatMap((entry) => entry.skills).filter((skill) => skill.enabled)
 }
 
-export function fetchCodexSkills(cwd: string): Promise<{ name: string; description: string; source: 'skill' }[]> {
+export function fetchCodexSkills(cwd: string, env?: NodeJS.ProcessEnv): Promise<{ name: string; description: string; source: 'skill' }[]> {
   return withCodexAppServer(async (client) => {
     const skills = await listSkills(client, cwd)
     return [...new Map(skills.map((skill) => [skill.name, { name: skill.name, description: skill.description, source: 'skill' as const }])).values()]
-  })
+  }, env)
 }
 
 type ThreadResult = { thread: { id: string }; model?: string; reasoningEffort?: string | null }
@@ -314,7 +314,7 @@ export async function withCodexAppServer<T>(
   }
 }
 
-export function fetchCodexModels(): Promise<AgentInfo['models']> {
+export function fetchCodexModels(env?: NodeJS.ProcessEnv): Promise<AgentInfo['models']> {
   return withCodexAppServer(async (client) => {
     type Model = {
       model: string; displayName: string; isDefault: boolean; defaultReasoningEffort?: string
@@ -331,5 +331,5 @@ export function fetchCodexModels(): Promise<AgentInfo['models']> {
       cursor = page.nextCursor
     } while (cursor)
     return models
-  })
+  }, env)
 }

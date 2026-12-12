@@ -91,11 +91,23 @@ board is set up) and Office; an install from before keeps every entry it showed.
 with `codex login` on the machine that runs the LARP daemon. Codex uses the App Server for chat, tool
 activity, and conversation history. Paste or drop images into the chat to attach them. **Stop** interrupts the
 active turn and keeps the conversation open. Choose the model and reasoning effort in New Session or the chat
-composer. Edits link to the Changes panel. Top-level sessions use workspace-write permissions in their selected
-folder. Codex requests command, file, and supported MCP approvals in LARP's chat when needed. Settings →
-Agents shows the bundled agent's sign-in status and configures model, reasoning effort, Auto tiers and automatic
-compaction. The sidebar displays Codex plan usage when available. Use **Compact** in the context menu or type
-`/compact`; `$` in the composer completes available Codex skills.
+composer. Edits link to the Changes panel. Sessions use workspace-write permissions in their selected
+folder. Codex requests command, file, and supported MCP approvals in LARP's chat when needed.
+
+Settings → Agents shows sign-in status and configures model, reasoning effort, Auto tiers and automatic
+compaction. Add a named Codex profile there to use a separate `CODEX_HOME` and choose it in New Session.
+Sessions keep their chosen profile when resumed. Codex helpers inherit their lead's profile and use
+LARP's gate checks before running shell commands. Native Codex subagents appear in Background tasks
+with their own transcript and **Message** and **Stop** actions while they work. The sidebar displays
+Codex plan usage when available. Choose **Compact** or type `/compact`, and type `$` to complete Codex
+skills.
+
+**Remote Control** opens an existing LARP session in the Claude mobile or web app. For a stopped,
+top-level Codex session, the session menu copies a local `codex resume` command for its profile.
+**Manager** stays on Claude Code because its role requires a strict allowlist of LARP tools. Even
+with no environments and an empty MCP override, Codex App Server exposes built-in tools and can
+inherit configured MCP servers. Codex App Server currently provides neither draft-only voice
+dictation nor a way to move an already running tool call to the background.
 
 **Antigravity CLI.** When `agy` is installed, New Session asks which agent to run.
 An agy session gets the same chat, prompt cards, live task list, status dot, ticket worktrees, helpers

@@ -1,10 +1,10 @@
 // One subagent's whole transcript, in the side panel's agent tab or in a tab of its own (`@agent:<session>:<id>`).
-// The head says what it is and how it stands, with a trail up to the agent that started it; Message and Stop ask
-// the session's Claude (Claude Code has no way in to a subagent from outside its terminal UI). The chat below is
-// the session chat's renderer on the subagent's own file and follows it while it runs.
+// Message and Stop use the active Codex turn or ask the session's Claude to act on its subagent.
+// The chat follows the subagent's own transcript while it runs.
 import { AppWindow, MessageSquare, PanelRight, Square } from 'lucide-react'
 import { Popover } from 'radix-ui'
 import { useMemo, useState } from 'react'
+import { toast } from 'sonner'
 import type { Session } from '../../../../shared/protocol'
 import { agentMeta, agentStatus, agentStopRequest, agentTranscriptKey, ancestry, callOf, type AgentInfo } from '../../../../shared/agent-view.mts'
 import { agentOf } from '../../../../shared/agent-kind.mts'
@@ -16,26 +16,38 @@ import { modelLabel } from './ComposerMenus'
 
 const label = (m: string): string => (m.startsWith('claude-') ? modelLabel(m) : m)
 
-/** Stop, with a confirm that shows what goes to the session's Claude. */
-function StopAgent({ s, info }: { s: Session; info: AgentInfo }) {
+function StopAgent({ s, info, codex, turnId }: { s: Session; info: AgentInfo; codex: boolean; turnId?: string }) {
   const [open, setOpen] = useState(false)
   const [blocked, setBlocked] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const asked = useStopAsked(s.id, info.agentId)
+  const stop = (): void => {
+    if (!codex) {
+      if (stopAgent(s.id, info.agentId)) setOpen(false)
+      else setBlocked(true)
+    } else if (turnId && !stopping) {
+      setStopping(true)
+      void window.larp.controlCodexChild(s.id, info.agentId, turnId, { type: 'stop' }).then(() => setOpen(false)).catch((error: Error) => {
+        setStopping(false)
+        toast.error('Could not stop the Codex agent', { description: error.message })
+      })
+    }
+  }
   return (
     <Popover.Root
       open={open}
       onOpenChange={(o) => {
         setOpen(o)
-        if (o) setBlocked(promptUp(s.id))
+        if (o && !codex) setBlocked(promptUp(s.id))
       }}
     >
       <Popover.Trigger
         data-agent-stop
-        disabled={asked}
+        disabled={codex ? !turnId || stopping : asked}
         className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-fg-2 transition-colors hover:bg-surface-2 hover:text-fg disabled:pointer-events-none disabled:text-fg-3 data-[state=open]:bg-surface-2"
       >
         <Square size={10} fill="currentColor" />
-        {asked ? 'Stop asked' : 'Stop'}
+        {codex ? stopping ? 'Stopping…' : 'Stop' : asked ? 'Stop asked' : 'Stop'}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
@@ -47,22 +59,25 @@ function StopAgent({ s, info }: { s: Session; info: AgentInfo }) {
           className="ad-pop z-50 w-[300px] p-3.5 text-[12.5px] outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
         >
           <div className="font-medium text-fg">Stop “{info.description || info.type}”?</div>
-          <p className="mt-1 text-fg-2">LARP sends this to {s.name}. Its Claude stops the agent with TaskStop:</p>
-          <pre className="mt-2 rounded-md bg-surface-2 px-2 py-1.5 font-mono text-[11px] leading-[1.45] break-words whitespace-pre-wrap text-fg-2">{agentStopRequest(info.agentId)}</pre>
-          <p className="mt-2 text-[11.5px] text-fg-3">What it did so far stays. A later message to it carries on.</p>
+          {codex ? (
+            <p className="mt-1 text-fg-2">This interrupts the agent’s active turn and keeps its work so far.</p>
+          ) : (
+            <>
+              <p className="mt-1 text-fg-2">LARP sends this to {s.name}. Its Claude stops the agent with TaskStop:</p>
+              <pre className="mt-2 rounded-md bg-surface-2 px-2 py-1.5 font-mono text-[11px] leading-[1.45] break-words whitespace-pre-wrap text-fg-2">{agentStopRequest(info.agentId)}</pre>
+              <p className="mt-2 text-[11.5px] text-fg-3">What it did so far stays. A later message to it carries on.</p>
+            </>
+          )}
           {blocked && <p className="mt-2 text-[11.5px] text-[var(--warn-text)]">{s.name} waits on a question or permission. Answer it first.</p>}
           <div className="mt-3 flex justify-end gap-1.5">
             <Popover.Close className="h-7 rounded-lg px-2.5 text-[12px] font-medium text-fg-2 transition-colors hover:bg-surface-2 hover:text-fg">Cancel</Popover.Close>
             <button
               data-agent-stop-send
-              disabled={blocked}
-              onClick={() => {
-                if (stopAgent(s.id, info.agentId)) setOpen(false)
-                else setBlocked(true)
-              }}
+              disabled={codex ? !turnId || stopping : blocked}
+              onClick={stop}
               className="h-7 rounded-lg bg-[var(--bad)] px-2.5 text-[12px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
             >
-              Send stop request
+              {codex ? 'Stop agent' : 'Send stop request'}
             </button>
           </div>
         </Popover.Content>
@@ -111,8 +126,10 @@ export function AgentView({ s, agentId, where }: { s: Session; agentId: string; 
   }, [own])
   const byTool = useMemo(() => new Map([...byId.values()].map((a) => [a.toolUseId, a])), [byId])
   const parent = info?.parent ? byId.get(info.parent) : undefined
-  // Message and Stop go through the session's Claude, so they need a running Claude Code session.
-  const can = s.running && agentOf(s) === 'claude'
+  const provider = agentOf(s)
+  const codex = provider === 'codex'
+  const canClaude = s.running && provider === 'claude'
+  const turnId = codex && s.running ? s.codexChildTurns?.[agentId] : undefined
   if (!info)
     return (
       <div data-agent-view={agentId} className="grid h-full place-items-center p-6 text-center text-[12.5px] text-fg-3">
@@ -130,17 +147,18 @@ export function AgentView({ s, agentId, where }: { s: Session; agentId: string; 
         </div>
         <div className="mt-0.5 truncate pl-[22px] text-[11.5px] text-fg-3">{agentMeta(info.type, info.model, info.tools, label)}</div>
         <div className="mt-2 flex items-center gap-0.5 pl-[16px]">
-          {can && (
+          {(codex || canClaude) && (
             <button
               data-agent-message
-              onClick={() => messageAgent(sid, info, { showSession: where === 'tab' })}
-              className={ACTION}
+              disabled={codex && !turnId}
+              onClick={() => messageAgent(sid, info, { showSession: where === 'tab', codexTurn: turnId })}
+              className={`${ACTION} disabled:pointer-events-none disabled:text-fg-3`}
             >
               <MessageSquare size={12} />
               Message
             </button>
           )}
-          {can && running && <StopAgent s={s} info={info} />}
+          {(codex || (canClaude && running)) && <StopAgent key={turnId ?? 'idle'} s={s} info={info} codex={codex} turnId={turnId} />}
           <span className="flex-1" />
           {where === 'side' ? (
             <button data-agent-totab onClick={() => openAgentTab(sid, agentId)} className={ACTION}>

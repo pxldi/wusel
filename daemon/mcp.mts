@@ -210,7 +210,7 @@ const TOOLS: Tool[] = [
   {
     name: 'start_helper',
     description:
-      `Start a helper: a session of its own that the user sees under this one, as a card in your chat, and can talk to directly. Use it instead of a subagent (Agent tool) for work that should be visible, runs long, needs its own worktree and branch, should run on another agent (agy) or account, or that the user may want to steer. A subagent fits a short piece whose result you need in this turn. You choose agent, model, account and worktree. It starts at once. With ask_first (or the user's setting) LARP reads the brief first: one that leaves questions open starts nothing, and the result has the questions. Its merges and pushes to main are gated: it asks you first. Give it a complete, self-contained brief. A helper (Claude Code or agy) wakes by itself when a background command it started finishes, so do not tell it to poll or to keep its turn open for a build or a check. Returns its id.`,
+      `Start a helper: a session of its own that the user sees under this one, as a card in your chat, and can talk to directly. Use it instead of a subagent (Agent tool) for work that should be visible, runs long, needs its own worktree and branch, should run on another agent or account, or that the user may want to steer. A subagent fits a short piece whose result you need in this turn. You choose agent, model, account and worktree. It starts at once. With ask_first (or the user's setting) LARP reads the brief first: one that leaves questions open starts nothing, and the result has the questions. Its merges and pushes to main are gated: it asks you first. Give it a complete, self-contained brief. A helper (Claude Code or agy) wakes by itself when a background command it started finishes, so do not tell it to poll or to keep its turn open for a build or a check. Returns its id.`,
     inputSchema: {
       type: 'object',
       required: ['dir', 'prompt'],
@@ -223,9 +223,9 @@ const TOOLS: Tool[] = [
           description: 'Its own git worktree and branch next to the repo. Default: true with a key, else false (it works in dir, shared with you).'
         },
         name: { type: 'string', description: 'Short name for its card and pane.' },
-        agent: { type: 'string', enum: ['claude', 'agy'], description: 'claude (Claude Code) or agy (Antigravity CLI, Google models: a second opinion, or when Claude limits run low). Default: yours.' },
-        model: { type: 'string', description: 'Claude: opus, or sonnet for a small, well-defined task. agy: a slug from `agy models`. Default: auto, LARP picks by the brief (the user can turn that off; then the account\'s).' },
-        effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max'] },
+        agent: { type: 'string', enum: ['claude', 'agy', 'codex'], description: 'claude (Claude Code), agy (Antigravity CLI), or codex (OpenAI Codex). Default: yours.' },
+        model: { type: 'string', description: 'Claude: opus, or sonnet for a small, well-defined task. agy: a slug from `agy models`. Codex: a model ID from Settings → Agents. Default: auto, LARP picks by the brief (the user can turn that off; then the account\'s).' },
+        effort: { type: 'string', enum: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] },
         account: { type: 'string', description: 'Claude Code account id from config.json. Default: the one with the most headroom on its plan limits, else yours.' },
         base: { type: 'string', description: "Branch its worktree is cut from (default origin's default branch)." },
         gates: {
@@ -246,7 +246,7 @@ const TOOLS: Tool[] = [
         },
         compact_window: {
           type: 'number',
-          description: 'Claude Code only: compact its conversation once it holds this many tokens (at least 50000), in place of the user\'s setting. Each turn reads the whole context again.'
+          description: 'Claude Code and Codex: compact its conversation once it holds this many tokens (at least 50000), in place of the user\'s setting. Each turn reads the whole context again.'
         },
         ask_first: {
           type: 'boolean',

@@ -141,6 +141,10 @@ test('a saved session keeps its canonical Codex directory when its profile is ch
     assert.equal(resumed.running, true)
     const replacement = await second.start({ dir: temp, agent: 'codex', codexProfile: 'replacement' })
     assert.equal(replacement.codexProfile?.home, await realpath(next))
+    const helper = await second.start({ dir: temp, parent: resumed.id })
+    assert.deepEqual(helper.codexProfile, saved.codexProfile, 'helpers inherit the lead’s saved profile even after removal')
+    const defaultHelper = await second.start({ dir: temp, parent: resumed.id, codexProfile: 'default' })
+    assert.equal(defaultHelper.codexProfile, undefined)
   } finally {
     if (firstLoaded) first.stopAll()
     if (secondLoaded) second.stopAll()

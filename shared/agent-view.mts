@@ -30,6 +30,7 @@ const SLACK_MS = 2000
  */
 export function agentStatus(call: AgentCall, info: AgentInfo | undefined, live: boolean): AgentStatus {
   if (info?.waiting) return 'running'
+  if (info?.type === 'Codex' && !info.finished) return 'running'
   const r = call.result
   if (r && info && !info.finished) {
     const at = Date.parse(r.at ?? '')

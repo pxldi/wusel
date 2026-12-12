@@ -5,8 +5,11 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { ThreadOptions, TurnOptions, UserInput } from '@openai/codex-sdk'
-import type { AgentInfo, CodexApproval, CodexDecision } from '../shared/protocol.ts'
+import type { AgentInfo, CodexApproval, CodexChildAction, CodexDecision, TranscriptItem } from '../shared/protocol.ts'
 import { APP_ID } from '../shared/brand.mts'
+import { openCodexHelperServer, type CodexHelperGate } from './codex-helper-gate.mts'
+import { CodexSubagents } from './codex-subagents.mts'
+import type { Role } from './agent-cli.mts'
 
 type RpcId = string | number
 type RecordValue = Record<string, unknown>
@@ -40,6 +43,7 @@ export interface CodexTurn {
 export interface CodexRuntime {
   startThread(options: ThreadOptions): CodexTurn
   resumeThread(id: string, options: ThreadOptions): CodexTurn
+  controlChild?(id: string, turnId: string, action: CodexChildAction): Promise<boolean>
   close?(): void
 }
 export type CodexMcp = { command: string; args: string[]; env: Record<string, string> }
@@ -53,9 +57,9 @@ class AppServer {
   private child: ReturnType<typeof spawn>
   private failure: Error | null = null
 
-  constructor(env: NodeJS.ProcessEnv) {
+  constructor(env: NodeJS.ProcessEnv, args: string[] = []) {
     const cli = join(dirname(require.resolve('@openai/codex/package.json')), 'bin', 'codex.js')
-    this.child = spawn(process.execPath, [cli, 'app-server', '--listen', 'stdio://'], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+    this.child = spawn(process.execPath, [cli, 'app-server', '--listen', 'stdio://', ...args], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
     const reader = createInterface({ input: this.child.stdout!, crlfDelay: Infinity })
     reader.on('line', (line) => {
       let rpc: Request
@@ -181,25 +185,71 @@ export function fetchCodexSkills(cwd: string, env?: NodeJS.ProcessEnv): Promise<
 type ThreadResult = { thread: { id: string }; model?: string; reasoningEffort?: string | null }
 type TurnResult = { turn: { id: string; status: string; error?: { message: string } } }
 
-export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | null, compactAt?: number | null): CodexRuntime {
-  const client = new AppServer(env)
-  const ready = client.initialize()
+interface RuntimeHooks {
+  role?: Role | null
+  gate?: CodexHelperGate
+  subagents?(items: TranscriptItem[], running: number, turns: Record<string, string>): void
+}
+
+export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | null, compactAt?: number | null, hooks: RuntimeHooks = {}): CodexRuntime {
+  const open = async (args: string[]): Promise<AppServer> => {
+    const client = new AppServer(env, args)
+    try {
+      await client.initialize()
+      return client
+    } catch (error) {
+      client.close()
+      throw error
+    }
+  }
+  const ready: Promise<{ client: AppServer; verify?: (id: string) => Promise<void> }> = hooks.gate
+    ? openCodexHelperServer(hooks.gate, open)
+    : open([]).then((client) => ({ client }))
+  const role = hooks.role
+  const planning = role?.mode === 'plan'
+  const approvalPolicy = role?.mode === 'dontAsk' || planning ? 'never' : 'on-request'
   const approvalPrefix = randomUUID()
+  let children: CodexSubagents | undefined
   const make = (resumeId: string | null, settings: ThreadOptions): CodexTurn => {
     let thread: ThreadResult | null = null
     const run = async (input: UserInput[] | null, options: TurnSettings): Promise<{ events: AsyncGenerator<CodexEvent> }> => {
       async function* stream(): AsyncGenerator<CodexEvent> {
-        await ready
+        const { client, verify } = await ready
         if (options.signal?.aborted) return
         if (!thread) {
           const config = {
             ...(compactAt ? { model_auto_compact_token_limit: compactAt } : {}),
+            ...(!planning && role?.addDirs.length ? { sandbox_workspace_write: { writable_roots: role.addDirs } } : {}),
             ...(mcp ? { mcp_servers: { [APP_ID]: { ...mcp, env: { ...mcp.env, LARP_SESSION: env.LARP_SESSION } } } } : {})
           }
-          thread = await client.request<ThreadResult>(resumeId ? 'thread/resume' : 'thread/start', {
+          const opened = await client.request<ThreadResult>(resumeId ? 'thread/resume' : 'thread/start', {
             ...(resumeId ? { threadId: resumeId, excludeTurns: true } : {}),
             cwd: settings.workingDirectory, model: options.model ?? settings.model,
-            sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user', config
+            sandbox: planning ? 'read-only' : 'workspace-write', approvalPolicy, approvalsReviewer: 'user', config,
+            developerInstructions: role?.prompt?.text
+          })
+          await verify?.(opened.thread.id)
+          thread = opened
+          const journal = new CodexSubagents(thread.thread.id)
+          children = journal
+          client.events.on('message', (rpc: Request) => {
+            if (rpc.error) {
+              if (children === journal) {
+                children = undefined
+                hooks.subagents?.([], 0, {})
+              }
+              return
+            }
+            const p = rpc.params ?? {}
+            if (typeof p.threadId !== 'string') return
+            const at = new Date().toISOString()
+            if (rpc.method === 'turn/started' || rpc.method === 'turn/completed') {
+              const rows = journal.turn(p.threadId, p.turn, rpc.method === 'turn/started', at)
+              if (journal.has(p.threadId)) hooks.subagents?.(rows, journal.running(), journal.activeTurns())
+            } else if (rpc.method === 'item/started' || rpc.method === 'item/completed') {
+              const rows = journal.update(p.threadId, p.item, at)
+              if (rows.length) hooks.subagents?.(rows, journal.running(), journal.activeTurns())
+            }
           })
           yield { type: 'thread.started', thread_id: thread.thread.id }
           if (thread.model) yield { type: 'thread.settings', model: thread.model, effort: thread.reasoningEffort ?? null }
@@ -296,7 +346,30 @@ export function appServerRuntime(env: Record<string, string>, mcp?: CodexMcp | n
     }
     return { runStreamed: run, compact: (options) => run(null, options) }
   }
-  return { startThread: (opts) => make(null, opts), resumeThread: make, close: () => client.close() }
+  return {
+    startThread: (opts) => make(null, opts),
+    resumeThread: make,
+    async controlChild(threadId, turnId, action) {
+      const { client } = await ready
+      if (children?.activeTurn(threadId) !== turnId) return false
+      if (action.type === 'stop') {
+        await client.request('turn/interrupt', { threadId, turnId })
+      } else {
+        await client.request('turn/steer', {
+          threadId, expectedTurnId: turnId,
+          input: [
+            ...(action.text ? [{ type: 'text', text: action.text, text_elements: [] }] : []),
+            ...action.images.map((path) => ({ type: 'localImage', path }))
+          ]
+        })
+      }
+      return true
+    },
+    close() {
+      children = undefined
+      void ready.then(({ client }) => client.close(), () => {})
+    }
+  }
 }
 
 export async function withCodexAppServer<T>(

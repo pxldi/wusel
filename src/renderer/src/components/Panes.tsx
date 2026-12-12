@@ -954,6 +954,9 @@ function ChatPane({
   const sendingCodex = useRef(false);
   // Text quoted from the chat, sent as blockquotes in front of the next message.
   const quotes = useQuotes(s.id);
+  const childTarget = quotes.find((q) => q.codexChild)?.codexChild;
+  const childUnavailable = childTarget && s.codexChildTurns?.[childTarget.id] !== childTarget.turnId;
+  const childDraftEmpty = childTarget && !text.trim() && !atts.length;
   useEffect(() => onQuoteAdded(s.id, () => input.current?.focus()), [s.id]);
   const items = useTranscript(s.id);
   // The latest of each: context use, cost so far.
@@ -992,7 +995,7 @@ function ChatPane({
   const keysForPrompt = agent === "agy" ? agyKeysFor : keysFor;
   const commandPrefix = agent === "codex" && text.startsWith("$") ? "$" : "/";
   const slash =
-    can.slashCommands && (agent === "codex" ? /^[$/][\w:-]*$/ : /^\/[\w:-]*$/).test(text)
+    !childTarget && can.slashCommands && (agent === "codex" ? /^[$/][\w:-]*$/ : /^\/[\w:-]*$/).test(text)
       ? text.slice(1).toLowerCase()
       : null;
   useEffect(() => { setCmds(null); }, [s.id, s.dir, agent]);
@@ -1276,7 +1279,8 @@ function ChatPane({
         layoutId={`send-${s.id}`}
         transition={getPref("zen") ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 40 }}
         onClick={() => send()}
-        disabled={(!text.trim() && !atts.length && !ctx.length && !quotes.length) || agentHeadWithoutText(quotes, text)}
+        disabled={!!childUnavailable || !!childDraftEmpty || (!text.trim() && !atts.length && !ctx.length && !quotes.length) || agentHeadWithoutText(quotes, text)}
+        title={childUnavailable ? "This Codex agent turn has ended. Remove the recipient to send elsewhere." : undefined}
         aria-label="Send"
         className="ml-0.5 grid size-8 place-items-center rounded-xl bg-fg text-[var(--bg)] transition-[opacity,background-color,color] hover:opacity-90 disabled:bg-[var(--border)] disabled:text-fg-3 disabled:opacity-100"
       >
@@ -1289,7 +1293,7 @@ function ChatPane({
     if ((!typed && !atts.length && !ctx.length && !quotes.length) || !running)
       return;
     // A message for an agent needs its text; the head alone would spend a turn on nothing.
-    if (agentHeadWithoutText(quotes, typed)) return;
+    if (childUnavailable || childDraftEmpty || agentHeadWithoutText(quotes, typed)) return;
     const blocks = ctx
       .map((k) => {
         const board = boards.boardFor(k);
@@ -1305,25 +1309,27 @@ function ChatPane({
           : `## ${k}`;
       })
       .join("\n\n");
-    const said = withQuotes(quotes, typed);
+    const said = withQuotes(quotes.filter((q) => !q.codexChild), typed);
     const t = ctx.length
       ? `Context from ${boardName(boards, ctx)}:\n\n${blocks}\n\n---\n\n${said || `Have a look at ${ctx.join(", ")}.`}`
       : said;
-    if (ask) {
+    if (ask && !childTarget) {
       // While a prompt waits, typing would land in it (a digit could approve something): only free answers.
       if (other && t) answer(other);
       return;
     }
     // A dialog of Claude Code's own takes keys too: the text stays in the composer until it closes.
-    if (form || dialog) {
+    if (!childTarget && (form || dialog)) {
       toast("Claude Code shows a dialog: answer it first");
       return;
     }
     if (agent === "codex") {
       if (sendingCodex.current) return;
       sendingCodex.current = true;
-      const sent = t.trim() === "/compact" && !atts.length
-        ? window.larp.compactCodex(s.id) : window.larp.say(s.id, t, atts);
+      const sent = childTarget
+        ? window.larp.controlCodexChild(s.id, childTarget.id, childTarget.turnId, { type: "message", text: t, images: atts })
+        : t.trim() === "/compact" && !atts.length
+          ? window.larp.compactCodex(s.id) : window.larp.say(s.id, t, atts);
       void sent.then(() => {
         if (input.current?.value === text) setText("");
         atts.forEach(pictures.remove);
@@ -1609,7 +1615,7 @@ function ChatPane({
                         return;
                       }
                     }
-                    if (ask && !text && !matches.length) {
+                    if (!childTarget && ask && !text && !matches.length) {
                       const act = composerKey(e, hi, ask.choices.map((c) => c.i));
                       if (act) {
                         e.preventDefault();
@@ -1621,7 +1627,7 @@ function ChatPane({
                         return;
                       }
                     }
-                    if (ask && !text && !other && /^[1-9]$/.test(e.key)) {
+                    if (!childTarget && ask && !text && !other && /^[1-9]$/.test(e.key)) {
                       const c = ask.choices.find((x) => x.n === e.key);
                       if (c) {
                         e.preventDefault();
@@ -1629,7 +1635,7 @@ function ChatPane({
                         return;
                       }
                     }
-                    if (e.key === "Tab" && e.shiftKey && !modal) {
+                    if (!childTarget && e.key === "Tab" && e.shiftKey && !modal) {
                       e.preventDefault();
                       key(s.id, "\x1b[Z");
                       return;
@@ -1637,7 +1643,7 @@ function ChatPane({
                     if (sendKey(e)) {
                       e.preventDefault();
                       send();
-                    } else if (e.key === "Escape" && (busy || ask)) {
+                    } else if (!childTarget && e.key === "Escape" && (busy || ask)) {
                       if (ask) answered.current = performance.now();
                       stop();
                     }
@@ -1645,7 +1651,9 @@ function ChatPane({
                   rows={1}
                   aria-activedescendant={ask && hi != null ? `pc-${s.id}-${hi}` : undefined}
                   placeholder={
-                    card
+                    childTarget
+                      ? childUnavailable ? "This agent turn has ended. Your draft is still here." : "Your message for the agent …"
+                      : card
                       ? card.choices.some((c) => c.other)
                         ? "Your own answer …"
                         : card.choices.some((c) => c.n)
